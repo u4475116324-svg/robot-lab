@@ -7,6 +7,7 @@ export class GridMap {
     this.origin = -size / 2;
     this.occ = new Int8Array(this.n * this.n);   // <0 wolne, >0 przeszkoda, 0 nieznane
     this.places = {};                              // nazwa -> {x, z}
+    this.hand = false;                             // mapa zrobiona z ręki (dokładniejsza) – robot ją tylko uzupełnia
     this.trail = [];                               // ślad przejazdu robota (co ~15 cm) – na pewno przejezdne
     this.version = 2;
   }
@@ -186,12 +187,12 @@ export class GridMap {
   toJSON() {
     let bin = ""; const u = new Uint8Array(this.occ.buffer);
     for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
-    return { version: this.version, size: this.size, res: this.res, places: this.places, trail: this.trail, occ: btoa(bin) };
+    return { version: this.version, size: this.size, res: this.res, places: this.places, trail: this.trail, hand: this.hand, occ: btoa(bin) };
   }
   static fromJSON(o) {
     const m = new GridMap(o.size, o.res);
     const bin = atob(o.occ); for (let i = 0; i < bin.length && i < m.occ.length; i++) m.occ[i] = (bin.charCodeAt(i) << 24) >> 24;
-    m.places = o.places || {}; m.trail = o.trail || []; return m;
+    m.places = o.places || {}; m.trail = o.trail || []; m.hand = !!o.hand; return m;
   }
 
   /* ----- rysowanie (widok z góry wokół robota) ----- */

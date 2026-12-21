@@ -82,6 +82,7 @@
     <div><b id="stYaw">–</b><span>obrót</span></div>
   </div>
   <div class="row">
+    <button id="btnHandMap">🗺️ Mapuj z ręki</button>
     <button id="btnStartAr" class="primary">Start z mapą (ARCore)</button>
     <button id="btnStart">Start bez mapy</button>
     <button id="btnStop" disabled>Stop</button>
@@ -112,6 +113,9 @@
 <section class="noar">
   <details>
     <summary>Jak testować</summary>
+    <p class="dim"><b>🗺️ Mapuj z ręki (polecane na początek):</b> wyczyść mapę, stań nad bazą z telefonem skierowanym tak, jak będzie stał robot,
+      i naciśnij „Mapuj z ręki”. Trzymaj telefon na wysokości pasa, kamerą lekko w dół, idź powoli i obracaj się wolno. W każdym pokoju powiedz „to jest kuchnia” itd.
+      Na koniec Stop. Potem postaw robota (telefon) na bazie, przodem w tę samą stronę, i „Start z mapą” – robot korzysta z tej mapy i tylko ją uzupełnia.</p>
     <p class="dim"><b>Z mapą (ARCore):</b> postaw telefon w miejscu, które będzie „bazą”, i naciśnij start. Przejedź spokojnie po mieszkaniu
       (Ty jesteś silnikami – rób to, co każe strzałka, albo jedź sam przy pierwszym objeździe) i w każdym pokoju powiedz „to jest kuchnia”, „to jest sypialnia” itd.
       Miejsce do chowania się nazwij „kryjówka”. Mapa zapisuje się w telefonie; następny start zrób z tego samego miejsca i ustawienia (baza), wtedy mapa się zgadza.
@@ -174,6 +178,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.5.7"></script>
+<script type="module" src="js/app.js?v=0.5.8"></script>
 </body>
 </html>

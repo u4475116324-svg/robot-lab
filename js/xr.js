@@ -124,10 +124,13 @@ export class ARSession {
 
 // Podział punktów głębi na podłogę i przeszkody; szacuje wysokość podłogi (histogram).
 export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.5, cam = null, maxDist = 2.5 } = {}) {
-  // histogram wysokości poniżej kamery, koszyki 2 cm
-  const bins = new Uint16Array(40);
-  for (let i = 1; i < pts.length; i += 3) { const dy = camY - pts[i]; if (dy > 0.02 && dy < 0.8) bins[Math.min(39, Math.floor(dy / 0.02))]++; }
-  let best = -1, bestN = 0; for (let b = 0; b < 40; b++) if (bins[b] > bestN) { bestN = bins[b]; best = b; }
+  // histogram wysokości poniżej kamery, koszyki 2 cm, do 2 m (robot: ~15 cm, mapowanie z ręki: ~1–1,4 m)
+  const NB = 100, bins = new Uint16Array(NB);
+  for (let i = 1; i < pts.length; i += 3) { const dy = camY - pts[i]; if (dy > 0.02 && dy < 2) bins[Math.min(NB - 1, Math.floor(dy / 0.02))]++; }
+  // podłoga = najniższe wyraźne skupisko (blat stołu czy siedzisko też bywają liczne, ale są wyżej niż podłoga)
+  let maxN = 0; for (let b = 0; b < NB; b++) maxN = Math.max(maxN, bins[b] + (bins[b + 1] || 0));
+  let best = -1, bestN = 0;
+  for (let b = NB - 1; b >= 0; b--) { const v = bins[b] + (bins[b + 1] || 0); if (v >= Math.max(16, 0.4 * maxN)) { best = bins[b + 1] > bins[b] ? b + 1 : b; bestN = v; break; } }
   const strong = best >= 0 && bestN > 25, measured = best >= 0 && bestN > 15 ? camY - (best + 0.5) * 0.02 : camY - camHeight;
   // wyraźna podłoga w kadrze -> szybkie dopasowanie (telefon zmienia wysokość), słaba -> powoli
   const a = strong ? 0.5 : 0.1;

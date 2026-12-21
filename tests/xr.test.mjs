@@ -88,4 +88,14 @@ t("dywan, kartka i pojedynczy odblask nie są przeszkodami na mapie", () => {
   const nearZ = []; for (let i = 1; i < r.near.length; i += 2) nearZ.push(r.near[i]);
   assert.ok(nearZ.length > 5 && nearZ.every((z) => z < -1.7), "na mapę trafia tylko szafka: " + nearZ.map((z) => z.toFixed(2)).join(","));
 });
+t("podłoga widziana z wysokości ręki (1,2 m), stół nie myli podłogi", () => {
+  const pts = [], st = {};
+  for (let z = 0.5; z < 3; z += 0.05) for (let x = -0.8; x <= 0.8; x += 0.05) pts.push(x, 0, -z);            // podłoga
+  for (let z = 1.0; z < 1.8; z += 0.04) for (let x = -0.4; x <= 0.4; x += 0.04) pts.push(x, 0.75, -z);       // blat stołu 75 cm
+  for (let y = 0.02; y < 0.45; y += 0.04) for (let x = -0.3; x <= 0.3; x += 0.05) pts.push(x, y, -2.2);      // kanapa 2,2 m
+  const r = classifyPoints(new Float32Array(pts), 1.2, st, { camHeight: 1.0, cam: { x: 0, y: 1.2, z: 0 } });
+  assert.ok(Math.abs(r.floorY) < 0.03, "podłoga " + r.floorY);
+  const nz = []; for (let i = 1; i < r.near.length; i += 2) nz.push(r.near[i]);
+  assert.ok(nz.length > 5 && nz.every((z) => z < -2.1), "przeszkoda tylko kanapa (stół wyżej niż 50 cm – robot przejedzie pod nim)");
+});
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

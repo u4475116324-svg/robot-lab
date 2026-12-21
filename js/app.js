@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.7";
-import { GridMap } from "./map.js?v=0.5.7";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "./xr.js?v=0.5.7";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.7";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.8";
+import { GridMap } from "./map.js?v=0.5.8";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "./xr.js?v=0.5.8";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.8";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.7";
+const VERSION = "0.5.8";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -234,6 +234,7 @@ async function runMind(task, { forBrain = false } = {}) {
 function currentPose() { return arRunning && lastPose ? lastPose : null; }
 function doCommand(intent, arg) {
   log("command", { intent, arg });
+  if (handMode && !["remember", "stop", "where"].includes(intent)) return say("Teraz tylko mapuję. Powiedz na przykład: tu jest kuchnia.");
   const now = performance.now(), pose = currentPose();
   switch (intent) {
     case "remember": {
@@ -373,10 +374,11 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let handMode = false, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
-async function startArMode() {
+async function startArMode(hand = false) {
   if (running || arRunning) return;
+  handMode = hand === true;
   if (!(await arSupported())) { say("Ten telefon albo przeglądarka nie obsługuje ARCore."); return; }
   setButtons(true); $("#status").textContent = "Wczytuję detekcję…";
   try {
@@ -397,8 +399,11 @@ async function startArMode() {
   arRunning = true; document.documentElement.classList.add("ar");
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
   $("#status").textContent = `z mapą · głębia ARCore: ${ar.hasDepth ? "tak" : "NIE"} · model głębi: ${arDepth ? arDepth.device : "wył."} · detekcja: ${arDet.device}`;
-  log("start", { mode: "ar", det: settings.det, overlay: ar.hasOverlay, depth: ar.hasDepth, mapLoaded: loaded, places: Object.keys(map.places) });
-  say(loaded ? "Wczytałem mapę. Startuję z bazy." : "Zaczynam nową mapę. Tu jest baza.");
+  log("start", { mode: handMode ? "ar-hand" : "ar", det: settings.det, overlay: ar.hasOverlay, depth: ar.hasDepth, mapLoaded: loaded, handMap: map.hand, places: Object.keys(map.places) });
+  if (handMode) {
+    $("#status").textContent = "MAPOWANIE Z RĘKI · telefon na wysokości pasa, kamera lekko w dół · idź powoli, obracaj się wolno · „tu jest kuchnia” zapisuje miejsce";
+    say(loaded ? "Mapuję dalej z ręki. Startuję nad bazą." : "Mapuję z ręki. Tu jest baza. Idź powoli i patrz na podłogę przed sobą.");
+  } else say(loaded ? (map.hand ? "Wczytałem mapę z ręki. Startuję z bazy, ustaw mnie tak jak na początku mapowania." : "Wczytałem mapę. Startuję z bazy.") : "Zaczynam nową mapę. Tu jest baza.");
   if (!ar.hasDepth) say("Uwaga: nie mam głębi z ARCore, więc nie widzę przeszkód.");
   if (settings.useMind) ensureMind();
 }
@@ -504,20 +509,24 @@ function onArFrameInner(f) {
       if (mapOk && !recovering && !matched) mapUpdate(boxes.length ? f.sampleDepth(48, 36, inBox) : all, cam, true);
     }
   }
-  decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
+  if (!handMode) decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
 // Punkty 3D -> mapa: podłoga i wszystko między kamerą a tym, co widać, jest wolne; bliskie przeszkody – zajęte.
 function mapUpdate(pts, cam, fromAR) {
   if (!pts || !pts.length || !map) return;
-  const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
-  for (let i = 0; i < floor.length; i += 2) { map.addFree(floor[i], floor[i + 1], 6); map.carve(cam.x, cam.z, floor[i], floor[i + 1], 2); }
-  for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1], fromAR ? 12 : 8); if (i % 4 === 0) map.carve(cam.x, cam.z, near[i], near[i + 1], 2); }
+  const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: (handMode ? 100 : settings.camHeightCm) / 100, cam });
+  // robot jeździ po mapie zrobionej z ręki: tylko ją uzupełnia (słabo), żeby niski, gorszy widok nie zamazał ścian
+  const keep = map.hand && !handMode, wf = keep ? 1 : 6, wo = keep ? 4 : fromAR ? 12 : 8;
+  for (let i = 0; i < floor.length; i += 2) { map.addFree(floor[i], floor[i + 1], wf); if (!keep) map.carve(cam.x, cam.z, floor[i], floor[i + 1], 2); }
+  for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1], wo); if (!keep && i % 4 === 0) map.carve(cam.x, cam.z, near[i], near[i + 1], 2); }
 }
 
 function onArEnd() {
   arRunning = false; document.documentElement.classList.remove("ar");
+  if (handMode && map) { map.hand = true; saveMap(); say("Mapa z ręki zapisana. Teraz postaw mnie na bazie, przodem tak jak na początku."); }
+  handMode = false;
   log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
   cleanup();
 }
@@ -545,7 +554,7 @@ async function cleanup() {
   brain.command("stop", performance.now(), sensors.yaw); showMove("stop", "idle", null); sendMotors("stop");
   setButtons(false); $("#status").textContent = "zatrzymany"; log("stop", {});
 }
-function setButtons(busy) { $("#btnStart").disabled = busy; $("#btnStartAr").disabled = busy || !arOk; $("#btnStop").disabled = !busy; }
+function setButtons(busy) { $("#btnStart").disabled = busy; $("#btnStartAr").disabled = busy || !arOk; $("#btnHandMap").disabled = busy || !arOk; $("#btnStop").disabled = !busy; }
 
 /* ---------- wyświetlanie ---------- */
 let shownMove = null;
@@ -617,7 +626,8 @@ function drawRadar(c, W, H) {
 /* ---------- start ---------- */
 let arOk = false;
 $("#btnStart").onclick = startCameraMode;
-$("#btnStartAr").onclick = startArMode;
+$("#btnStartAr").onclick = () => startArMode(false);
+$("#btnHandMap").onclick = () => startArMode(true);
 $("#btnStop").onclick = () => stopAll();
 $("#btnMic").onclick = () => (listening ? stopListening() : startListening(false));
 $("#chkCont").onchange = (e) => (e.target.checked ? startListening(true) : stopListening());
@@ -630,4 +640,4 @@ $("#btnMindLoad").onclick = async () => { if (await ensureMind()) say("Mój mąd
 $("#ver").textContent = "v" + VERSION;
 loadVoice(); startSensors();
 loadManifest().then(bindSettings).catch((e) => showErr("manifest: " + e.message));
-arSupported().then((ok) => { arOk = ok; $("#btnStartAr").disabled = !ok; if (!ok) $("#btnStartAr").title = "brak ARCore w tej przeglądarce"; });
+arSupported().then((ok) => { arOk = ok; $("#btnStartAr").disabled = !ok; $("#btnHandMap").disabled = !ok; if (!ok) $("#btnStartAr").title = "brak ARCore w tej przeglądarce"; });
