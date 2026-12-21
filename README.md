@@ -1,4 +1,9 @@
-# Robot Lab – strona testowa telefonu (v0.3)
+# Robot Lab (v0.4)
+
+- `robot.html` – **robot**: telefon jako mózg, człowiek jako silniki (komendy głosowe, szukanie, gonienie kota, chowanie się, omijanie przeszkód ze skanu głębi). Logika w `js/brain.js`, interfejs w `js/app.js`.
+- `lab.html` – testy telefonu (opis niżej) + test YOLO na obrazie z sesji ARCore.
+
+## Lab testów
 
 Strona sprawdza, czy Chrome na telefonie (Galaxy A54) wystarczy jako mózg robota:
 

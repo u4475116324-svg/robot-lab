@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Robot Lab – test telefonu</title>
+<script type="importmap">
+{
+  "imports": {
+    "@litertjs/core": "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/+esm",
+    "@litertjs/wasm-utils": "https://cdn.jsdelivr.net/npm/@litertjs/wasm-utils/+esm"
+  }
+}
+</script>
+<style>
+  :root { --bg:#000; --panel:#0d0f12; --line:#1f242b; --text:#e6e9ee; --dim:#8a93a0;
+          --ok:#3ddc84; --bad:#ff5c5c; --warn:#ffb020; --acc:#4da3ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  header { padding:14px 16px 6px; display:flex; align-items:baseline; gap:10px; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:16px; margin:0 0 10px; }
+  .dim { color:var(--dim); font-size:13px; }
+  .hint { color:var(--warn); font-size:13px; margin-top:8px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; margin:10px 12px; padding:14px; }
+  ul.caps { list-style:none; margin:0; padding:0; }
+  ul.caps li { display:flex; gap:8px; padding:5px 0; border-bottom:1px solid var(--line); }
+  ul.caps li:last-child { border-bottom:0; }
+  .mark { width:20px; flex:none; text-align:center; font-weight:700; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .capname { flex:1; } .capval { color:var(--dim); font-size:13px; text-align:right; max-width:55%; overflow-wrap:anywhere; }
+  button, select, input[type=file] { font:inherit; color:var(--text); background:#171b21; border:1px solid #2a313a; border-radius:10px; padding:10px 12px; }
+  button.primary { background:#1a3a5c; border-color:#2c5d8f; }
+  button:disabled { opacity:.45; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
+  .row label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--dim); }
+  .status { font-size:13px; color:var(--dim); margin-top:4px; overflow-wrap:anywhere; }
+  .views { display:grid; grid-template-columns:2fr 1fr; gap:8px; margin-top:10px; align-items:start; }
+  .live { position:relative; background:#050607; border-radius:8px; overflow:hidden; }
+  .live video { width:100%; display:block; }
+  .live canvas { position:absolute; inset:0; width:100%; height:100%; }
+  canvas.view { width:100%; background:#050607; border-radius:8px; display:block; }
+  .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:10px; }
+  .stat { background:#090b0d; border:1px solid var(--line); border-radius:8px; padding:8px; }
+  .stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .stat span { font-size:12px; color:var(--dim); }
+  #chart { width:100%; height:120px; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+  th, td { text-align:left; padding:5px 4px; border-bottom:1px solid var(--line); }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.best td { color:var(--ok); }
+  textarea { white-space:pre-wrap; background:#090b0d; border:1px solid var(--line); border-radius:8px; padding:8px;
+    font:12px/1.4 ui-monospace,Menlo,Consolas,monospace; color:var(--text); width:100%; min-height:140px; }
+  .out { font-size:14px; margin-top:6px; min-height:1.4em; }
+  #xrMapPage { width:100%; max-width:420px; aspect-ratio:1; background:#050607; border-radius:8px; display:block; margin-top:8px; }
+  #xrOverlay, #xrcOverlay { position:fixed; inset:0; pointer-events:none; color:#fff; font:14px/1.35 system-ui,sans-serif; }
+  #xrOverlay .box, #xrcOverlay .box { position:absolute; left:10px; top:10px; right:10px; background:rgba(0,0,0,.55); border-radius:10px; padding:10px; }
+  #xrOverlay canvas { position:absolute; right:10px; bottom:70px; width:46vmin; height:46vmin; background:rgba(0,0,0,.6); border-radius:10px; }
+  #xrOverlay button { position:absolute; left:10px; bottom:16px; pointer-events:auto; }
+  #xrOverlay .big, #xrcOverlay .big { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<header><h1>Robot Lab</h1><span class="dim">test telefonu · v0.4</span><a href="./" style="margin-left:auto;color:#8a93a0;font-size:13px">menu</a></header>
+<div id="errBox" hidden style="margin:10px 12px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
+
+<section>
+  <h2>1. Co działa w tej przeglądarce</h2>
+  <ul class="caps" id="capList"><li class="dim">Sprawdzam…</li></ul>
+  <div class="hint" id="browserHint" hidden></div>
+</section>
+
+<section>
+  <h2>2. Porównanie wariantów modeli</h2>
+  <div class="dim">Wczytuje po kolei każdy wariant z folderu <code>models/</code> i mierzy czas na tej samej klatce z kamery. Pierwszy raz pobiera ok. 140 MB – najlepiej na Wi-Fi.</div>
+  <div class="row">
+    <label>Urządzenie
+      <select id="device">
+        <option value="auto">auto (GPU, jeśli się da)</option>
+        <option value="webgpu">tylko GPU (WebGPU)</option>
+        <option value="cpu">tylko CPU</option>
+      </select>
+    </label>
+    <button id="btnCompare" class="primary">Porównaj warianty</button>
+  </div>
+  <div class="out" id="cmpMsg"></div>
+  <table id="cmpTable" hidden>
+    <thead><tr><th>model</th><th>wariant</th><th>urządz.</th><th class="num">ms</th><th class="num">ms z obsługą</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>3. Test na żywo z kamery</h2>
+  <div class="row">
+    <label>Detekcja <select id="detSel"></select></label>
+    <label>Głębia <select id="depthSel"></select></label>
+  </div>
+  <div class="row">
+    <label>Co liczyć
+      <select id="mode">
+        <option value="both">detekcja + głębia</option>
+        <option value="alt">detekcja co cykl, głębia co drugi</option>
+        <option value="detect">tylko detekcja</option>
+        <option value="depth">tylko głębia</option>
+      </select>
+    </label>
+    <label>Limit
+      <select id="cap">
+        <option value="0">bez limitu</option><option value="4">4 razy/s</option>
+        <option value="2">2 razy/s</option><option value="1">1 raz/s</option>
+      </select>
+    </label>
+    <label>Kamera
+      <select id="res">
+        <option value="320x240">320×240</option>
+        <option value="640x480" selected>640×480</option>
+        <option value="1280x720">1280×720</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
+    <button id="btnStart" class="primary">Start</button>
+    <button id="btnStop" disabled>Stop</button>
+    <button id="btnLong">Test 5 min (grzanie)</button>
+  </div>
+  <div class="status" id="modelStatus"></div>
+  <div class="views">
+    <div class="live"><video id="live" playsinline muted></video><canvas id="overlay"></canvas></div>
+    <canvas id="depthView" class="view" width="256" height="256"></canvas>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="sFps">–</b><span>cykli/s</span></div>
+    <div class="stat"><b id="sDet">–</b><span>detekcja ms</span></div>
+    <div class="stat"><b id="sDepth">–</b><span>głębia ms</span></div>
+    <div class="stat"><b id="sLat">–</b><span>opóźnienie ms</span></div>
+    <div class="stat"><b id="sTime">–</b><span>czas testu</span></div>
+    <div class="stat"><b id="sBatt">–</b><span>bateria</span></div>
+  </div>
+  <canvas id="chart" width="600" height="120"></canvas>
+  <div class="dim">Obraz z kamery jest płynny, ramki odświeżają się z każdym cyklem. „Opóźnienie” to czas od zrobienia klatki do gotowego wyniku.</div>
+  <div class="out" id="benchMsg"></div>
+</section>
+
+<section>
+  <h2>4. Głos i czujniki</h2>
+  <div class="row">
+    <button id="btnListen">Test rozpoznawania mowy</button>
+    <button id="btnSpeak">Test głosu robota</button>
+    <button id="btnGyro">Żyroskop</button>
+  </div>
+  <div class="out" id="ioOut"></div>
+</section>
+
+<section>
+  <h2>5. Test ARCore (pozycja i głębia z telefonu)</h2>
+  <div class="dim">Telefon na wysokości robota (ok. 15 cm nad podłogą), powoli przejedź 2–3 pokoje i wróć do startu.
+    W trakcie ekran ma <b class="ok">zielony</b> odcień, gdy telefon zna swoją pozycję, i <b class="bad">czerwony</b>, gdy ją zgubił.
+    Zakończ przyciskiem „Zakończ” albo przyciskiem Wstecz – mapka trasy pojawi się tutaj.</div>
+  <div class="row"><button id="btnXR" class="primary">Start testu ARCore</button></div>
+  <div class="out" id="xrMsg"></div>
+  <canvas id="xrMapPage" width="420" height="420" hidden></canvas>
+</section>
+
+<section>
+  <h2>5b. YOLO na obrazie z sesji ARCore</h2>
+  <div class="dim">ARCore przejmuje kamerę, więc robot z mapą musi brać obraz z sesji AR. Ten test mierzy, ile cykli detekcji wtedy wychodzi
+    (model detekcji z sekcji 3). Na podglądzie w rogu sprawdź, czy obraz nie jest do góry nogami – jeśli jest, naciśnij „Odwróć obraz”.</div>
+  <div class="row"><button id="btnXRCam" class="primary">Start testu YOLO w ARCore</button></div>
+  <div class="out" id="xrcMsg"></div>
+</section>
+
+<section>
+  <h2>6. Raport</h2>
+  <div class="row"><button id="btnReport">Kopiuj raport</button></div>
+  <textarea id="report" readonly placeholder="Tu pojawi się raport do wklejenia w czacie."></textarea>
+</section>
+
+<div id="xrcOverlay" hidden>
+  <div class="box"><div class="big" id="xrcTop">–</div><div id="xrcInfo">–</div></div>
+  <canvas id="xrcThumb" width="240" height="320" style="position:absolute;right:10px;bottom:70px;width:34vmin;height:auto;border-radius:8px;background:#000"></canvas>
+  <button id="btnXRCFlip" style="position:absolute;left:10px;bottom:16px;pointer-events:auto">Odwróć obraz</button>
+  <button id="btnXRCExit" style="position:absolute;left:160px;bottom:16px;pointer-events:auto">Zakończ</button>
+</div>
+<div id="xrOverlay" hidden>
+  <div class="box"><div class="big" id="xrPos">–</div><div id="xrInfo">–</div></div>
+  <canvas id="xrMap" width="400" height="400"></canvas>
+  <button id="btnXRExit">Zakończ</button>
+</div>
+
+<script type="module">
+/* ---------- podstawy ---------- */
+let YOLO = null;
+async function getYolo() { if (!YOLO) YOLO = (await import("./vendor/ultralytics-yolo/dist/index.js")).YOLO; return YOLO; }
+const $ = (s) => document.querySelector(s);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
+const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
+const avg = (a) => a.reduce((s, x) => s + x, 0) / Math.max(1, a.length);
+const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 0; };
+const fmtTime = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const withTimeout = (p, ms, fb) => Promise.race([p, new Promise((r) => setTimeout(() => r(fb), ms))]);
+const report = { caps: {}, compare: [], bench: [], xr: null, voice: {}, gyro: null };
+
+const errBox = $("#errBox");
+function showErr(msg) {
+  errBox.hidden = false; errBox.textContent += (errBox.textContent ? "\n" : "") + "Błąd: " + msg;
+  (window.__errs = window.__errs || []).push(String(msg));
+}
+window.addEventListener("error", (e) => showErr(e.message || e));
+window.addEventListener("unhandledrejection", (e) => showErr((e.reason && (e.reason.message || e.reason)) || "nieznany"));
+
+const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
+if (isSamsung) {
+  const h = $("#browserHint"); h.hidden = false;
+  h.textContent = "Testujesz w Samsung Internet. Test ARCore (sekcja 5) i porównanie wariantów warto powtórzyć w Chrome – to tam WebXR i WebGPU są najlepiej dopracowane.";
+}
+
+/* ---------- 1. funkcje ---------- */
+async function checkCaps() {
+  const list = $("#capList"); list.innerHTML = "";
+  const render = (name, ok, val = "", warn = false) => {
+    report.caps[name] = ok ? (val || "tak") : ("NIE" + (val ? ` (${val})` : ""));
+    const cls = ok ? "ok" : (warn ? "warn" : "bad"), mark = ok ? "✓" : (warn ? "!" : "✗");
+    list.insertAdjacentHTML("beforeend", `<li><span class="mark ${cls}">${mark}</span><span class="capname">${name}</span><span class="capval">${escapeHtml(val)}</span></li>`);
+  };
+  const check = async (name, test) => {
+    try { const r = await withTimeout(test(), 5000, null);
+      if (r === null) render(name, false, "brak odpowiedzi w 5 s", true); else render(name, r[0], r[1] || "", !!r[2]);
+    } catch (e) { render(name, false, String((e && e.message) || e)); }
+  };
+  await check("Bezpieczny adres (https)", async () => [window.isSecureContext, location.protocol]);
+  await check("WebGPU (modele na GPU)", async () => {
+    if (!navigator.gpu) return [false, "brak navigator.gpu"];
+    const a = await navigator.gpu.requestAdapter(); if (!a) return [false, "brak adaptera"];
+    const i = a.info || {}; let v = [i.vendor, i.architecture, i.description].filter(Boolean).join(" ") || "adapter OK";
+    if (a.features && a.features.has("shader-f16")) v += " · f16"; return [true, v];
+  });
+  await check("Kamera", async () => [!!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)]);
+  await check("Rozpoznawanie mowy", async () => { const SR = window.SpeechRecognition || window.webkitSpeechRecognition; return [!!SR]; });
+  await check("Żyroskop (Generic Sensor)", async () => ["Gyroscope" in window]);
+  await check("ARCore przez WebXR", async () => {
+    if (!navigator.xr) return [false, "brak navigator.xr"];
+    const ok = await navigator.xr.isSessionSupported("immersive-ar"); return [ok, ok ? "immersive-ar" : "AR nieobsługiwane"];
+  });
+  await check("Web Serial (do Pico)", async () => ["serial" in navigator, "", true]);
+  await check("WebUSB (zapas do Pico)", async () => ["usb" in navigator]);
+  await check("Blokada wygaszania ekranu", async () => ["wakeLock" in navigator]);
+  await check("Biblioteka YOLO", async () => { await getYolo(); return [true, "wczytana"]; });
+  report.caps["CPU rdzenie"] = navigator.hardwareConcurrency || "?";
+  report.caps["Przeglądarka"] = navigator.userAgent;
+}
+
+/* ---------- modele: lista wariantów ---------- */
+let manifest = { det: [], depth: [] };
+async function loadManifest() {
+  try { manifest = await (await fetch("models/manifest.json", { cache: "no-cache" })).json(); }
+  catch (e) { showErr("brak models/manifest.json: " + e.message); }
+  for (const [kind, sel] of [["det", "#detSel"], ["depth", "#depthSel"]]) {
+    const el = $(sel);
+    el.innerHTML = manifest[kind].map((v) => `<option value="${v.file}">${escapeHtml(v.label)}</option>`).join("");
+    const saved = localStorage.getItem("sel-" + kind);
+    if (saved && manifest[kind].some((v) => v.file === saved)) el.value = saved;
+    el.onchange = () => localStorage.setItem("sel-" + kind, el.value);
+  }
+}
+const labelOf = (kind, file) => (manifest[kind].find((v) => v.file === file) || { label: file }).label;
+
+// Limit czasu: zawieszony wariant dostaje błąd zamiast blokować resztę testów.
+function timed(p, ms, what) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: brak odpowiedzi w ${ms / 1000} s`)), ms))]);
+}
+async function loadModel(file) {
+  const Y = await getYolo();
+  return timed(Y.load("models/" + file, { device: $("#device").value, litertWasmUrl: LITERT_WASM }), 120000, "wczytanie " + file);
+}
+
+/* ---------- kamera ---------- */
+const video = $("#live");
+let stream = null;
+async function startCamera() {
+  const [w, h] = $("#res").value.split("x").map(Number);
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: "environment" }, width: { ideal: w }, height: { ideal: h } }, audio: false });
+  video.srcObject = stream; await video.play();
+  for (let i = 0; i < 20 && !video.videoWidth; i++) await sleep(50);
+  const s = stream.getVideoTracks()[0].getSettings();
+  return `${s.width}×${s.height}`;
+}
+function stopCamera() { if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; } }
+
+/* ---------- 2. porównanie wariantów ---------- */
+async function compareVariants() {
+  const btn = $("#btnCompare"); btn.disabled = true; $("#btnStart").disabled = true;
+  const msg = $("#cmpMsg"), table = $("#cmpTable"), tbody = table.querySelector("tbody");
+  tbody.innerHTML = ""; table.hidden = false; report.compare = [];
+  let frame;
+  try {
+    const cam = await startCamera();
+    await sleep(500);
+    frame = await createImageBitmap(video);
+    msg.textContent = `Klatka ${cam}. Mierzę…`;
+  } catch (e) { msg.textContent = "Brak kamery: " + (e.message || e); btn.disabled = false; $("#btnStart").disabled = false; return; }
+  const all = [...manifest.det.map((v) => ["det", v]), ...manifest.depth.map((v) => ["depth", v])];
+  let i = 0;
+  for (const [kind, v] of all) {
+    i++; msg.textContent = `(${i}/${all.length}) ${kind === "det" ? "detekcja" : "głębia"} ${v.label}: pobieram i wczytuję…`;
+    const row = { model: kind === "det" ? "detekcja" : "głębia", wariant: v.label, plik: v.file };
+    let m = null;
+    try {
+      m = await loadModel(v.file);
+      row.urzadzenie = m.device;
+      const opts = kind === "det" ? { conf: 0.35 } : {};
+      for (let k = 0; k < 3; k++) await timed(m.predict(frame, opts), 30000, "rozgrzewka");
+      const inf = [], wall = [];
+      for (let k = 0; k < 12; k++) {
+        const t = performance.now(); const r = await timed(m.predict(frame, opts), 30000, "pomiar");
+        wall.push(performance.now() - t); inf.push(r.speed.inference);
+      }
+      row.ms = +median(inf).toFixed(1); row.ms_calosc = +median(wall).toFixed(1);
+    } catch (e) { row.blad = String(e.message || e).slice(0, 160); }
+    try { m && m.free(); } catch {}
+    report.compare.push(row);
+    renderCompare();
+    await sleep(200);
+  }
+  frame.close(); stopCamera();
+  const best = (k) => report.compare.filter((r) => r.model === k && r.ms_calosc).sort((a, b) => a.ms_calosc - b.ms_calosc)[0];
+  const bd = best("detekcja"), bg = best("głębia");
+  // najszybsze warianty ustawiamy od razu w teście na żywo
+  if (bd) { $("#detSel").value = bd.plik; localStorage.setItem("sel-det", bd.plik); }
+  if (bg) { $("#depthSel").value = bg.plik; localStorage.setItem("sel-depth", bg.plik); }
+  msg.textContent = "Gotowe. Najszybsze warianty (zielone) są już wybrane w sekcji 3." +
+    (bd && bg ? ` Razem ok. ${(1000 / (bd.ms_calosc + bg.ms_calosc)).toFixed(1)} cykli/s detekcja + głębia.` : "");
+  btn.disabled = false; $("#btnStart").disabled = false;
+}
+function renderCompare() {
+  const tbody = $("#cmpTable tbody");
+  const bestFile = {};
+  for (const k of ["detekcja", "głębia"]) {
+    const b = report.compare.filter((r) => r.model === k && r.ms_calosc).sort((a, b) => a.ms_calosc - b.ms_calosc)[0];
+    if (b) bestFile[k] = b.plik;
+  }
+  tbody.innerHTML = report.compare.map((r) => r.blad
+    ? `<tr><td>${r.model}</td><td>${escapeHtml(r.wariant)}</td><td colspan="3" class="bad">${escapeHtml(r.blad)}</td></tr>`
+    : `<tr class="${bestFile[r.model] === r.plik ? "best" : ""}"><td>${r.model}</td><td>${escapeHtml(r.wariant)}</td><td>${r.urzadzenie}</td><td class="num">${r.ms}</td><td class="num">${r.ms_calosc}</td></tr>`).join("");
+}
+
+/* ---------- 3. test na żywo ---------- */
+let running = false, wakeLock = null, battery = null;
+const series = [];
+let detTimes = [], depthTimes = [], latTimes = [];
+let lastBoxes = [], lastSrcW = 0, lastSrcH = 0;
+
+function drawOverlay() {
+  const c = $("#overlay"), ctx = c.getContext("2d");
+  if (!video.videoWidth) return;
+  if (c.width !== video.videoWidth) { c.width = video.videoWidth; c.height = video.videoHeight; }
+  ctx.clearRect(0, 0, c.width, c.height);
+  const sx = c.width / (lastSrcW || c.width), sy = c.height / (lastSrcH || c.height);
+  ctx.lineWidth = Math.max(2, c.width / 200); ctx.font = `${Math.max(12, c.width / 30)}px system-ui`;
+  for (const b of lastBoxes) {
+    const col = b.cls === 0 ? "#3ddc84" : b.cls === 15 ? "#ffb020" : "#8a93a0";
+    ctx.strokeStyle = col; ctx.fillStyle = col;
+    ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
+    ctx.fillText(`${b.name} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 3, Math.max(14, b.y1 * sy - 4));
+  }
+}
+
+async function startBench(durationMs = 0) {
+  if (running) return;
+  const mode = $("#mode").value, cap = Number($("#cap").value);
+  const needDet = mode !== "depth", needDepth = mode !== "detect";
+  const ms = $("#modelStatus");
+  $("#btnStart").disabled = true; $("#btnLong").disabled = true; $("#btnCompare").disabled = true;
+  let det = null, depth = null;
+  try {
+    if (needDet) { ms.textContent = "wczytuję detekcję…"; det = await loadModel($("#detSel").value); }
+    if (needDepth) { ms.textContent = "wczytuję głębię…"; depth = await loadModel($("#depthSel").value); }
+    ms.textContent = [det && `detekcja: ${labelOf("det", $("#detSel").value)} (${det.device})`,
+                      depth && `głębia: ${labelOf("depth", $("#depthSel").value)} (${depth.device})`].filter(Boolean).join(" · ");
+  } catch (e) {
+    ms.textContent = "Błąd wczytania modelu: " + (e.message || e);
+    $("#btnStart").disabled = false; $("#btnLong").disabled = false; $("#btnCompare").disabled = false; return;
+  }
+  let camRes;
+  try { camRes = await startCamera(); }
+  catch (e) { $("#benchMsg").textContent = "Brak kamery: " + (e.message || e); $("#btnStart").disabled = false; $("#btnLong").disabled = false; $("#btnCompare").disabled = false; return; }
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+  try { battery = battery || (await navigator.getBattery?.()); } catch {}
+  running = true; series.length = 0; detTimes = []; depthTimes = []; latTimes = []; lastBoxes = [];
+  $("#btnStop").disabled = false;
+  const battStart = battery ? Math.round(battery.level * 100) : null;
+  const t0Test = performance.now(); const endAt = durationMs ? t0Test + durationMs : 0;
+  let secStart = t0Test, secFrames = 0, cycle = 0, lastRange = null;
+  const dview = $("#depthView"), dctx = dview.getContext("2d");
+
+  // osobna pętla rysująca ramki z płynnym obrazem
+  (async () => { while (running) { drawOverlay(); await nextFrame(); } $("#overlay").getContext("2d").clearRect(0, 0, 9999, 9999); })();
+
+  while (running) {
+    const t0 = performance.now();
+    let bmp;
+    try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
+    try {
+      if (det) {
+        const r = await det.predict(bmp, { conf: 0.35 });
+        detTimes.push(r.speed.inference); lastBoxes = r.boxes; lastSrcW = r.width || bmp.width; lastSrcH = r.height || bmp.height;
+      }
+      if (depth && (mode !== "alt" || cycle % 2 === 0)) {
+        const d = await depth.predict(bmp, { colormap: "inferno" });
+        depthTimes.push(d.speed.inference);
+        if (d.depth && d.depth.length === d.width * d.height * 4) {
+          if (dview.width !== d.width) { dview.width = d.width; dview.height = d.height; }
+          dctx.putImageData(new ImageData(new Uint8ClampedArray(d.depth), d.width, d.height), 0, 0);
+        }
+        lastRange = d.depth_range || lastRange;
+      }
+    } catch (e) { $("#benchMsg").textContent = "Błąd podczas liczenia: " + (e.message || e); bmp.close(); running = false; break; }
+    bmp.close();
+    latTimes.push(performance.now() - t0);
+    cycle++; secFrames++;
+    const now = performance.now();
+    if (now - secStart >= 1000) {
+      const fps = secFrames * 1000 / (now - secStart); series.push(fps); secFrames = 0; secStart = now;
+      $("#sFps").textContent = fps.toFixed(1);
+      $("#sDet").textContent = detTimes.length ? avg(detTimes.slice(-20)).toFixed(0) : "–";
+      $("#sDepth").textContent = depthTimes.length ? avg(depthTimes.slice(-20)).toFixed(0) : "–";
+      $("#sLat").textContent = avg(latTimes.slice(-20)).toFixed(0);
+      $("#sTime").textContent = fmtTime(now - t0Test);
+      if (battery) $("#sBatt").textContent = `${Math.round(battery.level * 100)}%${battery.charging ? "⚡" : ""}`;
+      $("#benchMsg").textContent = `Kamera ${camRes}` + (lastRange ? ` · głębia w kadrze ${lastRange[0].toFixed(2)}–${lastRange[1].toFixed(2)} m` : "");
+      drawChart();
+    }
+    if (endAt && now >= endAt) running = false;
+    if (cap > 0) { const wait = 1000 / cap - (performance.now() - t0); if (wait > 0) await sleep(wait); }
+    else await nextFrame();
+  }
+  running = false;
+  try { wakeLock?.release(); } catch {} wakeLock = null;
+  try { det && det.free(); depth && depth.free(); } catch {}
+  stopCamera();
+  $("#btnStart").disabled = false; $("#btnLong").disabled = false; $("#btnStop").disabled = true; $("#btnCompare").disabled = false;
+  if (!series.length) return;
+  const first = series.slice(0, 30), last = series.slice(-30);
+  const entry = {
+    tryb: mode, limit: cap || "brak", kamera: camRes, czas_s: series.length,
+    detekcja: needDet ? $("#detSel").value : null, glebia: needDepth ? $("#depthSel").value : null,
+    cykle_s_srednio: +avg(series).toFixed(2), cykle_s_pierwsze_30s: +avg(first).toFixed(2), cykle_s_ostatnie_30s: +avg(last).toFixed(2),
+    detekcja_ms: detTimes.length ? +avg(detTimes).toFixed(1) : null, glebia_ms: depthTimes.length ? +avg(depthTimes).toFixed(1) : null,
+    opoznienie_ms: +avg(latTimes).toFixed(0),
+    bateria: battery && battStart != null ? `${battStart}% → ${Math.round(battery.level * 100)}%` : null, test_5min: !!durationMs,
+  };
+  report.bench.push(entry);
+  $("#benchMsg").textContent = `Średnio ${entry.cykle_s_srednio} cykli/s, opóźnienie ${entry.opoznienie_ms} ms. Dopisane do raportu.`;
+}
+
+function drawChart() {
+  const c = $("#chart"), ctx = c.getContext("2d");
+  const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = 120 * devicePixelRatio;
+  ctx.clearRect(0, 0, w, h); if (series.length < 2) return;
+  const max = Math.max(5, ...series) * 1.15;
+  ctx.strokeStyle = "#1f242b"; ctx.fillStyle = "#8a93a0"; ctx.font = `${11 * devicePixelRatio}px system-ui`;
+  for (let v = 0; v <= max; v += max > 20 ? 10 : 2) { const y = h - (v / max) * h; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(String(v), 4, y - 2); }
+  const n = Math.max(series.length, 60);
+  ctx.strokeStyle = "#4da3ff"; ctx.lineWidth = 2 * devicePixelRatio; ctx.beginPath();
+  series.forEach((v, i) => { const x = (i / (n - 1)) * w, y = h - (v / max) * h; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.stroke();
+}
+
+/* ---------- 4. głos i czujniki ---------- */
+function getVoices() {
+  return new Promise((resolve) => {
+    if (!("speechSynthesis" in window)) return resolve([]);
+    const v = speechSynthesis.getVoices(); if (v.length) return resolve(v);
+    const done = () => resolve(speechSynthesis.getVoices());
+    try { speechSynthesis.addEventListener("voiceschanged", done, { once: true }); } catch {}
+    setTimeout(done, 1500);
+  });
+}
+function listen() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, out = $("#ioOut");
+  if (!SR) { out.textContent = "Brak rozpoznawania mowy."; return; }
+  const rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = true; rec.continuous = false;
+  out.textContent = "Słucham… powiedz np. „chodź do mnie”.";
+  rec.onresult = (e) => { const r = e.results[e.results.length - 1]; out.textContent = (r.isFinal ? "Usłyszałem: " : "… ") + r[0].transcript;
+    if (r.isFinal) report.voice.rozpoznawanie = `OK: "${r[0].transcript}" (pewność ${(r[0].confidence || 0).toFixed(2)})`; };
+  rec.onerror = (e) => { out.textContent = "Błąd: " + e.error; report.voice.rozpoznawanie = "błąd: " + e.error; };
+  try { rec.start(); } catch (e) { out.textContent = e.message; }
+}
+async function speak() {
+  const out = $("#ioOut"); if (!("speechSynthesis" in window)) { out.textContent = "Brak syntezy mowy."; return; }
+  const v = (await getVoices()).find((x) => (x.lang || "").toLowerCase().startsWith("pl"));
+  const u = new SpeechSynthesisUtterance("Cześć! Jestem robotem. Gdzie jest kot?"); u.lang = "pl-PL"; if (v) u.voice = v;
+  u.onend = () => { report.voice.glos = v ? `OK (${v.name})` : "OK (domyślny)"; };
+  speechSynthesis.cancel(); speechSynthesis.speak(u); out.textContent = v ? `Mówię: ${v.name}` : "Mówię domyślnym głosem.";
+}
+let gyro = null;
+function startGyro() {
+  const out = $("#ioOut");
+  if (gyro) { gyro.stop(); gyro = null; out.textContent = "Żyroskop zatrzymany."; return; }
+  if (!("Gyroscope" in window)) { out.textContent = "Brak Generic Sensor API."; return; }
+  let n = 0, t0 = performance.now(), heading = 0, last = null;
+  gyro = new Gyroscope({ frequency: 100 });
+  gyro.addEventListener("reading", () => { n++; const t = gyro.timestamp;
+    if (last != null) heading += gyro.z * (t - last) / 1000 * 180 / Math.PI; last = t;
+    const hz = n * 1000 / (performance.now() - t0);
+    out.textContent = `Żyroskop ${hz.toFixed(0)} Hz · obrót: ${heading.toFixed(1)}°`; report.gyro = `${hz.toFixed(0)} Hz`; });
+  gyro.addEventListener("error", (e) => { out.textContent = "Błąd żyroskopu: " + e.error.name; });
+  gyro.start();
+}
+
+/* ---------- 5. ARCore przez WebXR ---------- */
+let xrSession = null;
+async function startXR() {
+  const msg = $("#xrMsg");
+  if (!navigator.xr) { msg.textContent = "Brak WebXR."; return; }
+  const overlay = $("#xrOverlay");
+  let session;
+  try {
+    session = await navigator.xr.requestSession("immersive-ar", {
+      requiredFeatures: ["local"], optionalFeatures: ["dom-overlay", "depth-sensing"],
+      domOverlay: { root: overlay },
+      depthSensing: { usagePreference: ["cpu-optimized"], dataFormatPreference: ["luminance-alpha", "float32"] },
+    });
+  } catch (e) { msg.textContent = "Nie udało się uruchomić AR: " + (e.message || e); return; }
+  xrSession = session;
+  const hasOverlay = !!session.domOverlayState;
+  overlay.hidden = !hasOverlay;
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { xrCompatible: true, alpha: true }) || canvas.getContext("webgl", { xrCompatible: true, alpha: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  const ref = await session.requestReferenceSpace("local");
+  const depthOn = !!session.depthUsage;
+  const st = { path: [], cur: [0, 0], fwd: [0, -1], dist: 0, frames: 0, lostFrames: 0, lostEvents: 0, wasLost: false,
+               minY: Infinity, maxY: -Infinity, centerDepth: null, depthSamples: 0, t0: performance.now(), lastUi: 0 };
+  report.xr = { start: "tak", nakladka: hasOverlay ? "tak" : "brak (przeglądarka jej nie obsługuje)", glebia_arcore: depthOn ? "włączona" : "niedostępna" };
+
+  const onFrame = (t, frame) => {
+    session.requestAnimationFrame(onFrame);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+    st.frames++;
+    const pose = frame.getViewerPose(ref);
+    const lost = !pose || pose.emulatedPosition;
+    // kolor ekranu = stan śledzenia (widać to także bez nakładki)
+    if (lost) gl.clearColor(0.6, 0, 0, 0.35); else gl.clearColor(0, 0.5, 0.15, 0.12);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (lost) { st.lostFrames++; if (!st.wasLost) st.lostEvents++; st.wasLost = true; }
+    else {
+      st.wasLost = false;
+      const p = pose.transform.position, q = pose.transform.orientation;
+      st.cur = [p.x, p.z]; st.minY = Math.min(st.minY, p.y); st.maxY = Math.max(st.maxY, p.y);
+      const lp = st.path[st.path.length - 1];
+      if (!lp || Math.hypot(p.x - lp[0], p.z - lp[1]) > 0.02) { if (lp) st.dist += Math.hypot(p.x - lp[0], p.z - lp[1]); st.path.push([p.x, p.z]); }
+      const fx = -2 * (q.x * q.z + q.w * q.y), fz = -(1 - 2 * (q.x * q.x + q.y * q.y)), fl = Math.hypot(fx, fz) || 1;
+      st.fwd = [fx / fl, fz / fl];
+      if (depthOn) { try { const di = frame.getDepthInformation(pose.views[0]);
+        if (di) { const d = di.getDepthInMeters(0.5, 0.5); if (d > 0) { st.centerDepth = d; st.depthSamples++; } } } catch {} }
+    }
+    if (t - st.lastUi > 250) {
+      st.lastUi = t; saveXr(st, depthOn);
+      if (hasOverlay) {
+        const secs = (performance.now() - st.t0) / 1000;
+        $("#xrPos").textContent = lost ? "POZYCJA ZGUBIONA" : `trasa ${st.dist.toFixed(2)} m`;
+        $("#xrInfo").innerHTML = `czas ${fmtTime(secs * 1000)} · zgubienia: ${st.lostEvents}<br>` +
+          `wahanie wysokości: ${isFinite(st.maxY) ? ((st.maxY - st.minY) * 100).toFixed(0) : "–"} cm<br>` +
+          (depthOn ? `głębia ARCore na środku: ${st.centerDepth ? st.centerDepth.toFixed(2) + " m" : "–"}` : "głębia ARCore: niedostępna");
+        drawMap($("#xrMap"), st.path, st.cur, st.fwd);
+      }
+    }
+  };
+  session.requestAnimationFrame(onFrame);
+  session.addEventListener("end", () => {
+    overlay.hidden = true; xrSession = null; saveXr(st, depthOn);
+    const c = $("#xrMapPage"); c.hidden = false; drawMap(c, st.path, st.cur, st.fwd);
+    const x = report.xr;
+    msg.textContent = st.frames < 5 ? "Sesja AR nie dostarczyła klatek – spróbuj w Chrome."
+      : `Koniec: trasa ${x.trasa_m} m, zgubienia ${x.zgubienia}, ${x.procent_czasu_zgubiony}% czasu bez pozycji, głębia ARCore: ${x.glebia_arcore}. Dopisane do raportu.`;
+  });
+}
+function saveXr(st, depthOn) {
+  const secs = (performance.now() - st.t0) / 1000;
+  Object.assign(report.xr, {
+    czas_s: Math.round(secs), klatki_s: +(st.frames / Math.max(1, secs)).toFixed(1), trasa_m: +st.dist.toFixed(2),
+    zgubienia: st.lostEvents, procent_czasu_zgubiony: +(100 * st.lostFrames / Math.max(1, st.frames)).toFixed(1),
+    wahanie_wysokosci_cm: isFinite(st.maxY) ? Math.round((st.maxY - st.minY) * 100) : null,
+    powrot_do_startu_m: st.path.length ? +Math.hypot(st.cur[0], st.cur[1]).toFixed(2) : null,
+    glebia_arcore: depthOn ? (st.depthSamples ? "działa" : "włączona, brak danych") : "niedostępna",
+  });
+}
+function drawMap(c, path, cur, fwd) {
+  const ctx = c.getContext("2d"), W = c.width, H = c.height; ctx.clearRect(0, 0, W, H);
+  const pts = path.concat([cur]);
+  const minX = Math.min(...pts.map((p) => p[0])), maxX = Math.max(...pts.map((p) => p[0]));
+  const minZ = Math.min(...pts.map((p) => p[1])), maxZ = Math.max(...pts.map((p) => p[1]));
+  const span = Math.max(2, maxX - minX, maxZ - minZ) * 1.2, cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2, s = W / span;
+  const X = (x) => W / 2 + (x - cx) * s, Y = (z) => H / 2 + (z - cz) * s;
+  ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.lineWidth = 1;
+  for (let g = Math.floor(cx - span / 2); g <= cx + span / 2; g++) { ctx.beginPath(); ctx.moveTo(X(g), 0); ctx.lineTo(X(g), H); ctx.stroke(); }
+  for (let g = Math.floor(cz - span / 2); g <= cz + span / 2; g++) { ctx.beginPath(); ctx.moveTo(0, Y(g)); ctx.lineTo(W, Y(g)); ctx.stroke(); }
+  ctx.strokeStyle = "#4da3ff"; ctx.lineWidth = 3; ctx.beginPath();
+  path.forEach((p, i) => (i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])))); ctx.stroke();
+  ctx.fillStyle = "#3ddc84"; ctx.beginPath(); ctx.arc(X(0), Y(0), 6, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#ffb020"; ctx.lineWidth = 3; ctx.beginPath();
+  ctx.moveTo(X(cur[0]), Y(cur[1])); ctx.lineTo(X(cur[0] + fwd[0] * 0.5), Y(cur[1] + fwd[1] * 0.5)); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(X(cur[0]), Y(cur[1]), 5, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = "14px system-ui"; ctx.fillText("kratka = 1 m · zielona kropka = start", 8, H - 8);
+}
+
+/* ---------- 6. raport ---------- */
+function buildReport() {
+  const L = ["ROBOT LAB v0.4 – raport", new Date().toISOString(), "", "[Funkcje]"];
+  for (const [k, v] of Object.entries(report.caps)) L.push(`${k}: ${v}`);
+  L.push("", "[Porównanie wariantów]");
+  report.compare.forEach((r) => L.push(r.blad ? `${r.model} ${r.plik}: BŁĄD ${r.blad}` : `${r.model} ${r.plik} (${r.urzadzenie}): ${r.ms} ms / ${r.ms_calosc} ms`));
+  if (!report.compare.length) L.push("nie testowano");
+  L.push("", "[Testy na żywo]"); report.bench.forEach((b, i) => L.push(`#${i + 1} ` + JSON.stringify(b)));
+  L.push("", "[ARCore]", report.xr ? JSON.stringify(report.xr) : "nie testowano");
+  L.push("", "[YOLO w ARCore]", report.xrcam ? JSON.stringify(report.xrcam) : "nie testowano");
+  L.push("", "[Głos i czujniki]", `rozpoznawanie: ${report.voice.rozpoznawanie || "nie testowano"}`, `głos: ${report.voice.glos || "nie testowano"}`, `żyroskop: ${report.gyro || "nie testowano"}`);
+  if (window.__errs && window.__errs.length) L.push("", "[Błędy]", ...window.__errs);
+  return L.join("\n");
+}
+async function copyReport() {
+  const text = buildReport(); $("#report").value = text;
+  try { await navigator.clipboard.writeText(text); $("#btnReport").textContent = "Skopiowano ✓"; }
+  catch { $("#report").select(); $("#btnReport").textContent = "Zaznaczono – skopiuj ręcznie"; }
+  setTimeout(() => ($("#btnReport").textContent = "Kopiuj raport"), 2500);
+}
+
+/* ---------- przyciski ---------- */
+$("#btnCompare").onclick = compareVariants;
+$("#btnStart").onclick = () => startBench(0);
+$("#btnLong").onclick = () => startBench(5 * 60 * 1000);
+$("#btnStop").onclick = () => { running = false; };
+$("#btnListen").onclick = listen;
+$("#btnSpeak").onclick = speak;
+$("#btnGyro").onclick = startGyro;
+$("#btnXR").onclick = startXR;
+$("#btnXRExit").onclick = () => xrSession && xrSession.end();
+$("#btnReport").onclick = copyReport;
+
+/* ---------- 5b. YOLO na obrazie z sesji ARCore ---------- */
+let xrcSession = null, xrcFlip = true;
+async function startXRCam() {
+  const msg = $("#xrcMsg");
+  if (!navigator.xr) { msg.textContent = "Brak WebXR."; return; }
+  let det;
+  try { msg.textContent = "Wczytuję detekcję…"; det = await loadModel($("#detSel").value); }
+  catch (e) { msg.textContent = "Błąd modelu: " + (e.message || e); return; }
+  const overlay = $("#xrcOverlay");
+  let session;
+  try {
+    session = await navigator.xr.requestSession("immersive-ar", {
+      requiredFeatures: ["camera-access"], optionalFeatures: ["local", "dom-overlay"], domOverlay: { root: overlay } });
+  } catch (e) { msg.textContent = "Nie udało się włączyć AR z dostępem do kamery: " + (e.message || e); try { det.free(); } catch {} return; }
+  xrcSession = session; overlay.hidden = !session.domOverlayState;
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { xrCompatible: true, alpha: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  const binding = new XRWebGLBinding(session, gl);
+  let ref; try { ref = await session.requestReferenceSpace("local"); } catch { ref = await session.requestReferenceSpace("viewer"); }
+  const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+    out vec2 uv; void main(){ vec2 p = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); uv = p; gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }`));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+    precision mediump float; in vec2 uv; uniform sampler2D tex; uniform int flipY; out vec4 o;
+    void main(){ vec2 t = flipY == 1 ? vec2(uv.x, 1.0 - uv.y) : uv; o = texture(tex, t); }`));
+  gl.linkProgram(prog);
+  const locTex = gl.getUniformLocation(prog, "tex"), locFlip = gl.getUniformLocation(prog, "flipY");
+  const vao = gl.createVertexArray();
+  let fbo = null, fbTex = null, ow = 0, oh = 0, pixels = null;
+  const ensureFbo = (cw, ch) => {
+    const sc = Math.min(1, 640 / Math.max(cw, ch)), w = Math.round(cw * sc), h = Math.round(ch * sc);
+    if (w === ow && h === oh) return;
+    ow = w; oh = h; pixels = new Uint8ClampedArray(w * h * 4);
+    fbTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, fbTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fbTex, 0);
+  };
+  const thumb = $("#xrcThumb"), tctx = thumb.getContext("2d");
+  const st = { frames: 0, detN: 0, detMs: [], t0: performance.now(), lastUi: 0, seen: "–", cam: "", busy: false, noCam: 0 };
+  report.xrcam = { start: "tak" };
+  const onFrame = (t, frame) => {
+    session.requestAnimationFrame(onFrame);
+    st.frames++;
+    const pose = frame.getViewerPose(ref);
+    if (pose) {
+      const view = pose.views[0];
+      if (!view.camera) st.noCam++;
+      else if (!st.busy) {
+        const tex = binding.getCameraImage(view.camera);
+        ensureFbo(view.camera.width, view.camera.height); st.cam = `${view.camera.width}×${view.camera.height}`;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, ow, oh);
+        gl.useProgram(prog); gl.bindVertexArray(vao);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(locTex, 0); gl.uniform1i(locFlip, xrcFlip ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, ow, oh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        const img = new ImageData(new Uint8ClampedArray(pixels), ow, oh);
+        st.busy = true;
+        (async () => {
+          try {
+            const ts = performance.now();
+            const r = await det.predict(img, { conf: 0.35 });
+            st.detMs.push(performance.now() - ts); st.detN++;
+            st.seen = r.boxes.map((b) => b.name).join(", ") || "nic";
+            if (thumb.width !== ow) { thumb.width = ow; thumb.height = oh; }
+            tctx.putImageData(img, 0, 0); tctx.strokeStyle = "#3ddc84"; tctx.lineWidth = 3;
+            const sx = ow / (r.width || ow), sy = oh / (r.height || oh);
+            for (const b of r.boxes) tctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
+          } catch (e) { st.seen = "błąd: " + (e.message || e); }
+          finally { st.busy = false; }
+        })();
+      }
+    }
+    const bl = session.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bl.framebuffer); gl.viewport(0, 0, bl.framebufferWidth, bl.framebufferHeight);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    if (t - st.lastUi > 300) {
+      st.lastUi = t;
+      const secs = (performance.now() - st.t0) / 1000;
+      const recent = st.detMs.slice(-20);
+      report.xrcam = {
+        start: "tak", kamera_ar: st.cam || "brak obrazu", klatki_ar_s: +(st.frames / secs).toFixed(1),
+        yolo_cykli_s: +(st.detN / secs).toFixed(2), yolo_ms: recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : null,
+        klatki_bez_obrazu: st.noCam, obraz_odwrocony: xrcFlip ? "nie (domyślnie)" : "tak (przełączony)",
+      };
+      $("#xrcTop").textContent = `YOLO ${report.xrcam.yolo_cykli_s} cykli/s`;
+      $("#xrcInfo").innerHTML = `AR ${report.xrcam.klatki_ar_s} kl/s · obraz ${st.cam || "–"} · ${report.xrcam.yolo_ms ?? "–"} ms<br>widzi: ${escapeHtml(st.seen)}`;
+    }
+  };
+  session.requestAnimationFrame(onFrame);
+  session.addEventListener("end", () => {
+    overlay.hidden = true; xrcSession = null; try { det.free(); } catch {}
+    const x = report.xrcam || {};
+    msg.textContent = st.frames < 5 ? "Sesja AR nie dała klatek." :
+      `Koniec: YOLO ${x.yolo_cykli_s} cykli/s (${x.yolo_ms} ms), obraz z AR ${x.kamera_ar}, AR ${x.klatki_ar_s} kl/s. Dopisane do raportu.`;
+  });
+}
+$("#btnXRCam").onclick = startXRCam;
+$("#btnXRCFlip").onclick = () => { xrcFlip = !xrcFlip; };
+$("#btnXRCExit").onclick = () => xrcSession && xrcSession.end();
+
+checkCaps();
+loadManifest();
+</script>
+</body>
+</html>
