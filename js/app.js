@@ -5,7 +5,7 @@ const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.4";
+const VERSION = "0.4.1";
 
 // stan współdzielony (zadeklarowany na początku, bo używają go wszystkie części)
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -70,16 +70,21 @@ function downloadLog() {
 
 /* ---------- czujniki: obrót (żyroskop) i pochylenie (grawitacja) ---------- */
 function startSensors() {
+  // 1) Generic Sensor API (Gyroscope + GravitySensor). Chrome potrafi odmówić (NotAllowedError) –
+  // 2) wtedy przechodzimy na zdarzenie devicemotion, które działa bez pytania.
+  let gotGyro = false, gotGrav = false;
+  const setUp = (v) => {
+    const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n);
+    sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI;
+  };
   try {
     const Grav = window.GravitySensor || window.Accelerometer;
     if (Grav) {
-      const g = new Grav({ frequency: 30 });
-      let lp = null;
+      const g = new Grav({ frequency: 30 }); let lp = null;
       g.addEventListener("reading", () => {
         let v = [g.x, g.y, g.z];
-        if (!window.GravitySensor) lp = lp ? lp.map((x, i) => x * 0.9 + v[i] * 0.1) : v, v = lp; // filtr dolnoprzepustowy
-        const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n);
-        sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI;
+        if (!window.GravitySensor) { lp = lp ? lp.map((x, i) => x * 0.9 + v[i] * 0.1) : v; v = lp; }
+        gotGrav = true; setUp(v);
       });
       g.addEventListener("error", (e) => log("sensor-error", { what: "gravity", err: e.error.name }));
       g.start();
@@ -87,28 +92,31 @@ function startSensors() {
   } catch (e) { log("sensor-error", { what: "gravity", err: e.message }); }
   try {
     if (window.Gyroscope) {
-      const gy = new Gyroscope({ frequency: 60 });
-      let last = null, n = 0, tStart = performance.now();
+      const gy = new Gyroscope({ frequency: 60 }); let last = null, n = 0, tS = performance.now();
       gy.addEventListener("reading", () => {
         const t = gy.timestamp;
-        if (last != null) {
-          const dt = (t - last) / 1000, u = sensors.up;
-          sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI;   // obrót wokół pionu, CCW +
-        }
-        last = t; n++; sensors.gyroHz = (n * 1000) / (performance.now() - tStart);
+        if (last != null) { const dt = (t - last) / 1000, u = sensors.up; sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI; }
+        last = t; n++; gotGyro = true; sensors.gyroHz = (n * 1000) / (performance.now() - tS); sensors.source = "żyroskop";
       });
       gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name }));
-      gy.start(); sensors.source = "żyroskop";
-      return;
+      gy.start();
     }
   } catch (e) { log("sensor-error", { what: "gyro", err: e.message }); }
-  // zapas: kąt alfa z orientacji urządzenia
-  let lastA = null;
-  window.addEventListener("deviceorientation", (e) => {
-    if (e.alpha == null) return;
-    if (lastA != null) { let d = e.alpha - lastA; if (d > 180) d -= 360; if (d < -180) d += 360; sensors.yaw += d; }
-    lastA = e.alpha; sensors.source = "orientacja";
+  // zapas: devicemotion (prędkość obrotu w °/s i przyspieszenie z grawitacją)
+  let lastT = null, lp2 = null;
+  window.addEventListener("devicemotion", (e) => {
+    const a = e.accelerationIncludingGravity, r = e.rotationRate;
+    if (!gotGrav && a && a.x != null) { const v = [a.x, a.y, a.z]; lp2 = lp2 ? lp2.map((x, i) => x * 0.9 + v[i] * 0.1) : v; setUp(lp2); }
+    const now = performance.now();
+    if (!gotGyro && r && r.alpha != null && lastT != null) {
+      const dt = Math.min(0.2, (now - lastT) / 1000), u = sensors.up;
+      // alpha = wokół osi z, beta = wokół x, gamma = wokół y (°/s)
+      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt;
+      sensors.source = "devicemotion";
+    }
+    lastT = now;
   });
+  setTimeout(() => log("sensors", { source: sensors.source, gyro: gotGyro, gravity: gotGrav, tilt: sensors.tiltDeg }), 2000);
 }
 
 /* ---------- głos robota i polecenia dla człowieka ---------- */
@@ -302,7 +310,7 @@ function updateStats() {
   $("#stDepth").textContent = Math.round(depthMs);
   $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
   $("#stTilt").textContent = sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–";
-  $("#stYaw").textContent = Math.round(sensors.yaw) + "°";
+  $("#stYaw").textContent = Math.round(sensors.yaw) + "°"; $("#stYaw").title = sensors.source;
 }
 function drawLoop() {
   const ov = $("#ov"), ctx = ov.getContext("2d");
