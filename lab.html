@@ -62,7 +62,7 @@
 </style>
 </head>
 <body>
-<header><h1>Robot Lab</h1><span class="dim">test telefonu · v0.4</span><a href="./" style="margin-left:auto;color:#8a93a0;font-size:13px">menu</a></header>
+<header><h1>Robot Lab</h1><span class="dim">test telefonu · v0.5-test</span><a href="./" style="margin-left:auto;color:#8a93a0;font-size:13px">menu</a></header>
 <div id="errBox" hidden style="margin:10px 12px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
 
 <section>
@@ -169,6 +169,42 @@
     (model detekcji z sekcji 3). Na podglądzie w rogu sprawdź, czy obraz nie jest do góry nogami – jeśli jest, naciśnij „Odwróć obraz”.</div>
   <div class="row"><button id="btnXRCam" class="primary">Start testu YOLO w ARCore</button></div>
   <div class="out" id="xrcMsg"></div>
+</section>
+
+<section>
+  <h2>5c. VLM: rozumienie obrazu (LFM2.5-VL)</h2>
+  <div class="dim">Model obrazowo-językowy dostaje klatkę z kamery i odpowiada na pytanie. Pierwsze wczytanie pobiera model
+    (450M: kilkaset MB, 1.6B: ok. 1–1,5 GB) – na Wi-Fi. Potem przeglądarka trzyma go w pamięci.
+    Test „z YOLO w tle” mierzy, ile zwalnia detekcja, gdy VLM myśli.</div>
+  <div class="row">
+    <label>Model
+      <select id="vlmModel">
+        <option value="450m">LFM2.5-VL-450M (szybszy)</option>
+        <option value="1.6b">LFM2.5-VL-1.6B (mądrzejszy)</option>
+      </select>
+    </label>
+    <label>Obraz dla VLM
+      <select id="vlmSize">
+        <option value="256">256 px (najszybciej)</option>
+        <option value="384" selected>384 px</option>
+        <option value="512">512 px</option>
+      </select>
+    </label>
+    <label>Pytanie
+      <select id="vlmPrompt">
+        <option value="robot">dla robota (JSON: pokój, ludzie, kot, przeszkody, kryjówka)</option>
+        <option value="describe">opisz w jednym zdaniu</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
+    <button id="btnVlmLoad" class="primary">Wczytaj VLM</button>
+    <button id="btnVlmAsk" disabled>Zapytaj o klatkę</button>
+    <button id="btnVlmBench" disabled>Test: 3 pytania + YOLO w tle</button>
+  </div>
+  <div class="status" id="vlmStatus"></div>
+  <canvas id="vlmFrame" style="max-width:220px;border-radius:8px;display:block;margin-top:8px" width="10" height="10"></canvas>
+  <pre id="vlmOut" style="white-space:pre-wrap;background:#090b0d;border:1px solid #1f242b;border-radius:8px;padding:8px;font-size:13px;min-height:3em"></pre>
 </section>
 
 <section>
@@ -612,7 +648,7 @@ function drawMap(c, path, cur, fwd) {
 
 /* ---------- 6. raport ---------- */
 function buildReport() {
-  const L = ["ROBOT LAB v0.4 – raport", new Date().toISOString(), "", "[Funkcje]"];
+  const L = ["ROBOT LAB v0.5-test – raport", new Date().toISOString(), "", "[Funkcje]"];
   for (const [k, v] of Object.entries(report.caps)) L.push(`${k}: ${v}`);
   L.push("", "[Porównanie wariantów]");
   report.compare.forEach((r) => L.push(r.blad ? `${r.model} ${r.plik}: BŁĄD ${r.blad}` : `${r.model} ${r.plik} (${r.urzadzenie}): ${r.ms} ms / ${r.ms_calosc} ms`));
@@ -620,6 +656,7 @@ function buildReport() {
   L.push("", "[Testy na żywo]"); report.bench.forEach((b, i) => L.push(`#${i + 1} ` + JSON.stringify(b)));
   L.push("", "[ARCore]", report.xr ? JSON.stringify(report.xr) : "nie testowano");
   L.push("", "[YOLO w ARCore]", report.xrcam ? JSON.stringify(report.xrcam) : "nie testowano");
+  L.push("", "[VLM]", report.vlm ? JSON.stringify(report.vlm) : "nie testowano");
   L.push("", "[Głos i czujniki]", `rozpoznawanie: ${report.voice.rozpoznawanie || "nie testowano"}`, `głos: ${report.voice.glos || "nie testowano"}`, `żyroskop: ${report.gyro || "nie testowano"}`);
   if (window.__errs && window.__errs.length) L.push("", "[Błędy]", ...window.__errs);
   return L.join("\n");
@@ -747,6 +784,151 @@ async function startXRCam() {
 $("#btnXRCam").onclick = startXRCam;
 $("#btnXRCFlip").onclick = () => { xrcFlip = !xrcFlip; };
 $("#btnXRCExit").onclick = () => xrcSession && xrcSession.end();
+
+/* ---------- 5c. VLM (LFM2.5-VL przez Transformers.js) ---------- */
+const VLM_MODELS = {
+  "450m": ["onnx-community/LFM2.5-VL-450M-ONNX", "LiquidAI/LFM2.5-VL-450M-ONNX"],
+  "1.6b": ["LiquidAI/LFM2.5-VL-1.6B-ONNX", "onnx-community/LFM2.5-VL-1.6B-ONNX"],
+};
+const VLM_DTYPES = [
+  { embed_tokens: "fp16", vision_encoder: "fp16", decoder_model_merged: "q4f16" },
+  { embed_tokens: "fp16", vision_encoder: "fp16", decoder_model_merged: "q4" },
+  { embed_tokens: "q4", vision_encoder: "fp16", decoder_model_merged: "q4" },
+];
+const VLM_PROMPTS = {
+  describe: "Describe what you see in one short sentence.",
+  robot: 'You are the eyes of a small floor robot (camera 15 cm above the floor). Answer ONLY with JSON: ' +
+    '{"room": "kitchen|living room|bedroom|bathroom|hallway|other", "people": <number>, "cat": <true|false>, ' +
+    '"floor_obstacles": ["..."], "hiding_spot": "<short description or none>", "way_forward": "free|blocked"}',
+};
+let TJS = null, vlm = null;
+const vlmStatus = (t) => ($("#vlmStatus").textContent = t);
+
+async function loadVLM() {
+  const key = $("#vlmModel").value;
+  let id = VLM_MODELS[key][0];
+  $("#btnVlmLoad").disabled = true; $("#btnVlmAsk").disabled = true; $("#btnVlmBench").disabled = true;
+  try {
+    vlmStatus("wczytuję Transformers.js…");
+    TJS = TJS || (await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2"));
+    if (vlm) { try { await vlm.model.dispose(); } catch {} vlm = null; }
+    const files = {};
+    const cb = (p) => {
+      if (p.status === "progress" && p.file) {
+        files[p.file] = p;
+        const loaded = Object.values(files).reduce((a, f) => a + (f.loaded || 0), 0);
+        const total = Object.values(files).reduce((a, f) => a + (f.total || 0), 0);
+        vlmStatus(`pobieram ${id}: ${(loaded / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`);
+      }
+    };
+    const t0 = performance.now();
+    let processor = null, model = null, usedDtype = null; const tried = [];
+    // próbujemy po kolei repozytoria i warianty kwantyzacji – nazwy plików różnią się między repozytoriami
+    outer: for (const cand of VLM_MODELS[key]) {
+      id = cand;
+      try { processor = await TJS.AutoProcessor.from_pretrained(id, { progress_callback: cb }); }
+      catch (e) { tried.push(`${id}: ${String(e.message || e).slice(0, 80)}`); continue; }
+      for (const dtype of VLM_DTYPES) {
+        try {
+          model = await TJS.AutoModelForImageTextToText.from_pretrained(id, { device: "webgpu", dtype, progress_callback: cb });
+          usedDtype = dtype; break outer;
+        } catch (e) { tried.push(`${id} ${dtype.decoder_model_merged}: ${String(e.message || e).slice(0, 80)}`); }
+      }
+    }
+    if (!model) throw new Error("żaden wariant się nie wczytał – " + tried.join(" | "));
+    const loadS = (performance.now() - t0) / 1000;
+    vlm = { key, id, processor, model, loadS };
+    report.vlm = { model: id, dtype: usedDtype.decoder_model_merged, wczytanie_s: +loadS.toFixed(1), pytania: [] };
+    vlmStatus(`✓ ${id} wczytany w ${loadS.toFixed(0)} s`);
+    $("#btnVlmAsk").disabled = false; $("#btnVlmBench").disabled = false;
+  } catch (e) {
+    console.error(e); vlmStatus("✗ błąd: " + (e.message || e));
+    report.vlm = { model: id, blad: String(e.message || e).slice(0, 300) };
+  }
+  $("#btnVlmLoad").disabled = false;
+}
+
+// Klatka z kamery przeskalowana do wybranego rozmiaru (dłuższy bok, wielokrotność 32).
+function grabFrameForVLM() {
+  const size = Number($("#vlmSize").value);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sc = size / Math.max(vw, vh);
+  const w = Math.max(32, Math.round((vw * sc) / 32) * 32), h = Math.max(32, Math.round((vh * sc) / 32) * 32);
+  const c = $("#vlmFrame"); c.width = w; c.height = h;
+  c.getContext("2d").drawImage(video, 0, 0, w, h);
+  return c;
+}
+
+async function askVLM() {
+  if (!vlm) throw new Error("najpierw wczytaj VLM");
+  if (!stream) await startCamera(), await sleep(400);
+  const canvas = grabFrameForVLM();
+  const proc = vlm.processor;
+  proc.image_processor.do_image_splitting = false;          // jedna kafelka = mniej tokenów = szybciej
+  const image = TJS.RawImage.fromCanvas(canvas).rgb();
+  const promptKey = $("#vlmPrompt").value;
+  const messages = [{ role: "user", content: [{ type: "image" }, { type: "text", text: VLM_PROMPTS[promptKey] }] }];
+  const text = proc.apply_chat_template(messages, { add_generation_prompt: true });
+  const t0 = performance.now();
+  const inputs = await proc(image, text);
+  const nIn = inputs.input_ids.dims[1];
+  let first = null, nTok = 0, answer = "";
+  const streamer = new TJS.TextStreamer(proc.tokenizer, {
+    skip_prompt: true, skip_special_tokens: true,
+    callback_function: (t) => { if (first == null) first = performance.now(); answer += t; $("#vlmOut").textContent = answer; },
+    token_callback_function: () => { nTok++; },
+  });
+  $("#vlmOut").textContent = "…";
+  await vlm.model.generate({ ...inputs, max_new_tokens: 96, do_sample: false, streamer });
+  const end = performance.now();
+  const r = {
+    obraz: `${canvas.width}×${canvas.height}`, pytanie: promptKey, tokeny_wejscia: nIn,
+    do_pierwszego_slowa_ms: first ? Math.round(first - t0) : null, calosc_ms: Math.round(end - t0),
+    tokeny_wyjscia: nTok, tokeny_s: first && nTok > 1 ? +((nTok - 1) / ((end - first) / 1000)).toFixed(1) : null,
+    odpowiedz: answer.trim().slice(0, 300),
+  };
+  report.vlm && report.vlm.pytania.push(r);
+  vlmStatus(`odpowiedź w ${(r.calosc_ms / 1000).toFixed(1)} s (pierwsze słowo po ${(r.do_pierwszego_slowa_ms / 1000).toFixed(1)} s, ${r.tokeny_s} tok/s, ${nIn} tokenów wejścia)`);
+  return r;
+}
+
+// YOLO w tle: liczy cykle na sekundę, żeby zobaczyć, ile zabiera VLM
+let yoloBg = { on: false, times: [] };
+async function startYoloBg() {
+  const det = await loadModel($("#detSel").value);
+  yoloBg = { on: true, times: [], det };
+  (async () => {
+    while (yoloBg.on) {
+      try { const b = await createImageBitmap(video); await det.predict(b, { conf: 0.35 }); b.close(); yoloBg.times.push(performance.now()); }
+      catch { await sleep(50); }
+      await sleep(0);
+    }
+    try { det.free(); } catch {}
+  })();
+}
+const yoloRate = (from, to) => yoloBg.times.filter((t) => t >= from && t < to).length / ((to - from) / 1000);
+
+async function benchVLM() {
+  $("#btnVlmAsk").disabled = true; $("#btnVlmBench").disabled = true;
+  try {
+    if (!stream) { await startCamera(); await sleep(400); }
+    vlmStatus("YOLO w tle: rozgrzewka i pomiar bez VLM (6 s)…");
+    await startYoloBg(); await sleep(2000);
+    const b0 = performance.now(); await sleep(4000); const before = yoloRate(b0, performance.now());
+    const d0 = performance.now(); const runs = [];
+    for (let i = 0; i < 3; i++) { vlmStatus(`pytanie ${i + 1}/3 (YOLO pracuje w tle)…`); runs.push(await askVLM()); }
+    const during = yoloRate(d0, performance.now());
+    yoloBg.on = false;
+    const avgOf = (k) => Math.round(runs.reduce((a, r) => a + (r[k] || 0), 0) / runs.length);
+    report.vlm.test = { yolo_cykli_s_bez_vlm: +before.toFixed(2), yolo_cykli_s_z_vlm: +during.toFixed(2),
+      srednio_calosc_ms: avgOf("calosc_ms"), srednio_pierwsze_slowo_ms: avgOf("do_pierwszego_slowa_ms") };
+    vlmStatus(`Średnio ${(report.vlm.test.srednio_calosc_ms / 1000).toFixed(1)} s na odpowiedź. YOLO: ${before.toFixed(1)} → ${during.toFixed(1)} cykli/s w trakcie. Dopisane do raportu.`);
+  } catch (e) { yoloBg.on = false; console.error(e); vlmStatus("✗ błąd: " + (e.message || e)); }
+  $("#btnVlmAsk").disabled = false; $("#btnVlmBench").disabled = false;
+}
+$("#btnVlmLoad").onclick = loadVLM;
+$("#btnVlmAsk").onclick = async () => { $("#btnVlmAsk").disabled = true; try { await askVLM(); } catch (e) { vlmStatus("✗ błąd: " + (e.message || e)); } $("#btnVlmAsk").disabled = false; };
+$("#btnVlmBench").onclick = benchVLM;
 
 checkCaps();
 loadManifest();
