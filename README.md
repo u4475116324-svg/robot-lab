@@ -1,4 +1,4 @@
-# Robot Lab – strona testowa telefonu (v0.1)
+# Robot Lab – strona testowa telefonu (v0.3)
 
 Strona sprawdza, czy Chrome na telefonie (Galaxy A54) wystarczy jako mózg robota:
 

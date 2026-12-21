@@ -1,0 +1,16 @@
+{
+  "det": [
+    { "file": "yolo26n-320.tflite",    "label": "320 px · LiteRT" },
+    { "file": "yolo26n.onnx",          "label": "320 px · ONNX FP32 (jak w v0.2)" },
+    { "file": "yolo26n-320-fp16.onnx", "label": "320 px · ONNX FP16" },
+    { "file": "yolo26n-256.onnx",      "label": "256 px · ONNX FP32" }
+  ],
+  "depth": [
+    { "file": "yolo26n-depth-256.tflite",    "label": "256 px · LiteRT" },
+    { "file": "yolo26n-depth-384.tflite",    "label": "384 px · LiteRT" },
+    { "file": "yolo26n-depth.onnx",          "label": "384 px · ONNX FP32 (jak w v0.2)" },
+    { "file": "yolo26n-depth-384-fp16.onnx", "label": "384 px · ONNX FP16" },
+    { "file": "yolo26n-depth-256.onnx",      "label": "256 px · ONNX FP32" },
+    { "file": "yolo26n-depth-256-fp16.onnx", "label": "256 px · ONNX FP16" }
+  ]
+}
