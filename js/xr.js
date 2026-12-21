@@ -228,6 +228,12 @@ export class PoseFix {
     const c = Math.cos(this.th), s = Math.sin(this.th);
     this.tx = fixedPrev.x - (c * raw.x - s * raw.z); this.tz = fixedPrev.z - (s * raw.x + c * raw.z);
   }
+  // po „locie”: przesuwamy tak, by obecna pozycja wypadła w ostatniej dobrej, ale OBROTU NIE ZMIENIAMY –
+  // obrót liczy żyroskop i jest dobry nawet wtedy, gdy pozycja ucieka (człowiek mógł się w tym czasie obrócić)
+  anchorPos(raw, good) {
+    const c = Math.cos(this.th), s = Math.sin(this.th);
+    this.tx = good.x - (c * raw.x - s * raw.z); this.tz = good.z - (s * raw.x + c * raw.z);
+  }
   // wynik dopasowania skanu (obrót dth wokół (cx, cz) + przesunięcie) dołożony do poprawki; k – jaka część
   apply(m, cx, cz, k = 1) {
     const dth = m.dth * k, dx = m.dx * k, dz = m.dz * k, c = Math.cos(dth), s = Math.sin(dth);
@@ -267,4 +273,19 @@ export class PoseGuard {
     if (this.calmSince && now - this.calmSince >= this.calmMs) { this.active = false; this.hist = []; return "end"; }
     return null;
   }
+}
+
+// Czy po zgubieniu wolno znów wpisywać na mapę? Na podstawie dopasowania widoku do mapy (matchScan):
+//  "new" – widok w większości poza znaną mapą (nowe miejsce, nie ma z czym się kłócić),
+//  "ok"  – widok zgadza się z mapą bez poprawki,
+//  "fix" – zgadza się po poprawce (wynik nie na krawędzi zakresu),
+//  "wait" – kłóci się z mapą: nie mapujemy, żeby nie nadpisać dobrej mapy złą pozycją.
+export function judgeView(m, edge = false) {
+  if (!m) return "wait";
+  if (m.known < 0.3 * m.n) return "new";
+  if (m.score0 >= 0.25 * m.n) return "ok";
+  // poprawka tylko przy wyraźnym, jednoznacznym dopasowaniu (najlepsze miejsce dużo lepsze od drugiego)
+  const clear = m.second == null || m.score - m.second >= 0.08 * m.n;
+  if (!edge && clear && m.score - m.score0 > Math.max(3, 0.2 * m.n) && m.score > 0.45 * m.n) return "fix";
+  return "wait";
 }

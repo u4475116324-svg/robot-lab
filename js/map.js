@@ -45,7 +45,7 @@ export class GridMap {
       const v = occ[j * N + i];
       return v > 30 ? 1 : v > 5 ? 0.5 : v < -40 ? -0.5 : 0;
     };
-    let best = null;
+    let best = null; const all = [];
     for (let th = -maxTh; th <= maxTh + 1e-9; th += stepTh) {
       const c = Math.cos(th), s = Math.sin(th);
       const rx = new Float32Array(n), rz = new Float32Array(n);
@@ -54,11 +54,23 @@ export class GridMap {
         let sc = 0; for (let k = 0; k < n; k++) sc += val(rx[k] + dx, rz[k] + dz);
         // przy równym wyniku wolimy mniejszą zmianę
         sc -= (Math.abs(dx) + Math.abs(dz) + Math.abs(th)) * 0.02 * n;
+        all.push(th, dx, dz, sc);
         if (!best || sc > best.score) best = { dth: th, dx, dz, score: sc };
       }
     }
-    let score0 = 0; for (let k = 0; k < n; k++) score0 += val(P[2 * k] + cx, P[2 * k + 1] + cz);
-    return { ...best, score0, n };
+    // drugi najlepszy wynik WYRAŹNIE gdzie indziej (>20 cm albo >6°): gdy jest prawie tak dobry jak najlepszy,
+    // dopasowanie jest dwuznaczne (np. podobne ściany) i nie można mu ufać
+    let second = -Infinity;
+    for (let k = 0; k < all.length; k += 4) {
+      if (Math.hypot(all[k + 1] - best.dx, all[k + 2] - best.dz) > 0.2 || Math.abs(all[k] - best.dth) > 0.1) second = Math.max(second, all[k + 3]);
+    }
+    let score0 = 0, known = 0;
+    for (let k = 0; k < n; k++) {
+      const x = P[2 * k] + cx, z = P[2 * k + 1] + cz; score0 += val(x, z);
+      const i = Math.floor(x * inv + half), j = Math.floor(z * inv + half);
+      if (i >= 0 && j >= 0 && i < N && j < N && Math.abs(occ[j * N + i]) > 5) known++;
+    }
+    return { ...best, second, score0, n, known };
   }
 
   addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }

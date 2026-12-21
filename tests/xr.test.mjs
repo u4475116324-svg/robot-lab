@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "../js/xr.js";
 import { GridMap } from "../js/map.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
@@ -51,6 +51,7 @@ t("dopasowanie skanu: po skoku ARCore robot odnajduje się na mapie", () => {
   for (let a = 0; a < 6.28; a += 0.2) for (const [x, z] of [[0,0],[-0.5,-0.8],[1,0],[-0.8,0.5]]) {
     const pts = R.scan({ x, z, heading: a }); for (let i = 0; i < pts.length; i += 2) for (let r = 0; r < 4; r++) map.addObstacle(pts[i], pts[i+1], 12);
   }
+  for (let z = -1.9; z < 0.9; z += 0.05) for (let x = -1.9; x < 1.9; x += 0.05) if (map.occ[map.cell(x, z)] <= 0) map.addFree(x, z, 60);   // znana podłoga
   // prawdziwa pozycja po przewróceniu: przesunięta i obrócona względem tej sprzed skoku
   const before = { x: 0, z: 0, heading: 0.3 }, truth = { x: 0.25, z: -0.2, heading: 0.3 + 0.26 };
   // ARCore po resecie: zupełnie inny układ (surowa pozycja), poprawka zakotwiczona na pozycji sprzed skoku
@@ -65,7 +66,7 @@ t("dopasowanie skanu: po skoku ARCore robot odnajduje się na mapie", () => {
     seen.push(est.x + c*dx - s*dz, est.z + s*dx + c*dz);
   }
   const m = map.matchScan(seen, est.x, est.z, { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 });
-  assert.ok(m.score - m.score0 > Math.max(3, 0.12 * m.n) && m.score > 0.35 * m.n, JSON.stringify(m));
+  assert.equal(judgeView(m, false), "fix", JSON.stringify(m));
   fix.apply(m, est.x, est.z, 1);
   const p = fix.pose(raw);
   assert.ok(Math.hypot(p.x - truth.x, p.z - truth.z) < 0.12, "pozycja " + p.x.toFixed(2) + "," + p.z.toFixed(2));
@@ -114,5 +115,34 @@ t("strażnik pozycji: spacer OK, „lot” wykryty i zakończony, skoki po utrac
   // pojedynczy skok bez utraty śledzenia – poprawka ARCore („jump”), bez alarmu „lotu”
   ev = []; t += 5000; x += 0.5; step(0, 1); step(0.03, 20);
   assert.deepEqual(ev, ["jump"], JSON.stringify(ev));
+});
+t("po „locie” sklejamy tylko pozycję – obrót zrobiony w tym czasie zostaje", () => {
+  const fix = new PoseFix();
+  // przed błędem: robot w (1, -2), patrzy na wprost; w trakcie błędu człowiek obrócił się o 90° w prawo
+  const good = { x: 1, z: -2, heading: 0 }, raw = { x: 4.7, z: 0.3, heading: Math.PI / 2 };
+  fix.anchorPos(raw, good);
+  const p = fix.pose(raw);
+  assert.ok(Math.abs(p.x - 1) < 1e-6 && Math.abs(p.z + 2) < 1e-6, "pozycja sklejona");
+  assert.ok(Math.abs(p.heading - Math.PI / 2) < 1e-6, "obrót z żyroskopu zachowany: " + p.heading.toFixed(2));
+});
+t("ocena widoku po zgubieniu: nowe miejsce / zgodny / poprawiony / kłóci się z mapą", () => {
+  assert.equal(judgeView({ n: 100, known: 10, score0: -5, score: 0 }), "new");
+  assert.equal(judgeView({ n: 100, known: 80, score0: 40, score: 42 }), "ok");
+  assert.equal(judgeView({ n: 100, known: 80, score0: -20, score: 55, second: 30 }), "fix");
+  assert.equal(judgeView({ n: 100, known: 80, score0: -20, score: 55, second: 50 }), "wait", "dwuznaczne");
+  assert.equal(judgeView({ n: 100, known: 80, score0: -20, score: 55, second: 30 }, true), "wait", "wynik na krawędzi zakresu = niepewny");
+  assert.equal(judgeView({ n: 100, known: 80, score0: -30, score: -10 }), "wait");
+});
+t("obrócony o 90° widok w znanym pokoju: dopasowanie go nie „naprawia” na siłę, mapowanie czeka", () => {
+  const R = room(), map = new GridMap();
+  for (let a = 0; a < 6.28; a += 0.2) for (const [x, z] of [[0,0],[-0.5,-0.8],[1,0]]) { const pts = R.scan({ x, z, heading: a }); for (let i = 0; i < pts.length; i += 2) map.addObstacle(pts[i], pts[i+1], 40); }
+  for (let z = -1.9; z < 0.9; z += 0.05) for (let x = -1.9; x < 1.9; x += 0.05) if (map.occ[map.cell(x, z)] <= 0) map.addFree(x, z, 60);   // znana podłoga
+  // prawdziwy widok z (1, 0) patrząc w prawo (ściana 1 m), wpisany tak, jakby robot patrzył na wprost (błąd 90°)
+  const P0 = { x: 1, z: 0 }, local = R.scan({ ...P0, heading: Math.PI / 2 }), seen = [];
+  for (let i = 0; i < local.length; i += 2) { const dx = local[i] - P0.x, dz = local[i + 1] - P0.z; seen.push(P0.x + dz, P0.z - dx); }   // obrót o -90°
+  const o1 = { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 };
+  const m = map.matchScan(seen, P0.x, P0.z, o1);
+  const edge = Math.abs(m.dx) > o1.maxXY - 1e-6 || Math.abs(m.dz) > o1.maxXY - 1e-6 || Math.abs(m.dth) > o1.maxTh - o1.stepTh / 2;
+  assert.equal(judgeView(m, edge), "wait", JSON.stringify({ ...m, edge }));
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

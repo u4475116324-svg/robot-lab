@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.10";
-import { GridMap } from "./map.js?v=0.5.10";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard } from "./xr.js?v=0.5.10";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.10";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.11";
+import { GridMap } from "./map.js?v=0.5.11";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.5.11";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.11";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.10";
+const VERSION = "0.5.11";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -186,6 +186,13 @@ let map = null;
 function loadMap() {
   try { const o = JSON.parse(localStorage.getItem(MAP_KEY) || "null"); if (o) return GridMap.fromJSON(o); } catch (e) { log("map-error", { err: e.message }); }
   return null;
+}
+const MAP_BACKUP_KEY = "robot-map-backup";
+// kopia mapy sprzed zgubienia (można ją przywrócić także po zakończeniu sesji)
+function backupMap(occ, trailN, why) {
+  if (!map) return;
+  try { const m = GridMap.fromJSON(map.toJSON()); if (occ) m.occ.set(occ); if (trailN != null) m.trail.length = Math.min(m.trail.length, trailN);
+    localStorage.setItem(MAP_BACKUP_KEY, JSON.stringify({ at: new Date().toISOString(), why, map: m.toJSON() })); } catch (e) { log("map-error", { err: e.message }); }
 }
 function saveMap() { if (map) try { localStorage.setItem(MAP_KEY, JSON.stringify(map.toJSON())); } catch (e) { log("map-error", { err: e.message }); } }
 function clearMap() {
@@ -380,7 +387,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false) {
   if (running || arRunning) return;
@@ -398,7 +405,7 @@ async function startArMode(hand = false) {
   if (!map.places.baza) map.setPlace("baza", 0, 0);
   brain.setMap(map); floorState = {}; trackOk = true;
   fix = new PoseFix(); prevRaw = prevFixed = null; recoverUntil = mapPauseUntil = 0; fixStat = { jumps: 0, matches: 0, glitches: 0 };
-  guard = new PoseGuard(); glitch = null; snaps = []; lastSnapAt = 0; lastGoodPose = null;
+  verifying = false; guard = new PoseGuard(); glitch = null; snaps = []; lastSnapAt = 0; lastGoodPose = null;
   ar = new ARSession({ root: $("#ui"), onFrame: onArFrame, onEnd: onArEnd });
   ar.flipY = settings.flipY;
   try { await ar.start(); }
@@ -431,8 +438,11 @@ function onArFrameInner(f) {
   const ge = guard.update(raw, now, f.lost);
   if (f.lost !== trackWasLost) { log(f.lost ? "track-lost" : "track-ok", trackWasLost ? { ms: Math.round(now - lostSince) } : {}); trackWasLost = f.lost; if (f.lost) lostSince = now; }
   if (ge === "reloc" || ge === "jump") {
-    // ARCore sam poprawił pozycję (np. po chwilowej utracie śledzenia) – ufamy mu, tylko chwilę nie mapujemy
-    mapPauseUntil = Math.max(mapPauseUntil, now + 1000);
+    // ARCore sam poprawił pozycję (np. po chwilowej utracie śledzenia) – ufamy mu, ale zanim znów coś wpiszemy,
+    // sprawdzamy, czy widok zgadza się z mapą (inaczej zła pozycja nadpisałaby dobrą mapę)
+    const snap = snaps.find((q) => q.t < now - 2000) || snaps[snaps.length - 1];
+    backupMap(snap && snap.occ, snap && snap.trailN, ge);
+    mapPauseUntil = Math.max(mapPauseUntil, now + 500); verifying = true; verifySince = now; verifyWarned = false;
     log("pose-jump", { kind: ge, jump: +guard.step.toFixed(2), turn: +guard.turn.toFixed(2) });
   }
   if (ge === "start" && prevFixed) {
@@ -440,13 +450,14 @@ function onArFrameInner(f) {
     fixStat.glitches++; mapPauseUntil = Infinity;
     const snap = snaps.find((q) => q.t < now - 3000) || snaps[snaps.length - 1];   // mapa sprzed błędu
     if (snap) { map.occ.set(snap.occ); map.trail.length = Math.min(map.trail.length, snap.trailN); }
+    backupMap(null, null, "lot");
     log("pose-glitch", { speed: +guard.speed.toFixed(2), jump: +guard.step.toFixed(2), restored: !!snap });
     say(handMode ? "Zgubiłem się. Stań na chwilę i spójrz spokojnie na ściany." : "Ojej, zgubiłem się. Odnajduję się na mapie.");
   } else if (ge === "end" && glitch) {
     // pozycja się uspokoiła: sklejamy z ostatnią dobrą pozycją i dopasowujemy widok do mapy
-    fix.anchor(raw, glitch.good); fixStat.jumps++;
+    fix.anchorPos(raw, glitch.good); fixStat.jumps++;   // tylko pozycja – obrót z żyroskopu zostaje
     log("pose-glitch-end", { ms: Math.round(now - glitch.since) });
-    glitch = null; mapPauseUntil = now + 500; recoverUntil = now + 10000;
+    glitch = null; mapPauseUntil = now + 500; verifying = true; verifySince = now; verifyWarned = false;
   }
   if (glitch) {
     prevRaw = { ...raw };
@@ -455,8 +466,8 @@ function onArFrameInner(f) {
   prevRaw = { ...raw };
   const pose = fix.pose(raw);
   prevFixed = pose;
-  const mapOk = !f.lost && now > mapPauseUntil;   // bez pewnej pozycji nic nie wpisujemy na mapę
-  if (mapOk && now >= recoverUntil) {
+  const mapOk = !f.lost && now > mapPauseUntil && !verifying;   // bez pewnej pozycji nic nie wpisujemy na mapę
+  if (mapOk && !verifying) {
     lastGoodPose = pose;
     if (now - lastSnapAt > 2000) { lastSnapAt = now; snaps.unshift({ t: now, occ: map.occ.slice(), trailN: map.trail.length }); if (snaps.length > 6) snaps.pop(); }
   }
@@ -501,7 +512,7 @@ function onArFrameInner(f) {
             if (sc && sc > 0.3 && sc < 2) modelScale = modelScale * 0.8 + sc * 0.2;
             const bx = boxesNorm(), skip = bx.length ? (u, v) => bx.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2) : null;
             const pts = fixAt.pts3(unprojectDepthMap(d.depth, d.width, d.height, d.depth_range, snap, { scale: modelScale, skip }));
-            if (!f.lost && performance.now() > mapPauseUntil && fixAt.th === fix.th && fixAt.tx === fix.tx) mapUpdate(pts, camAt, false);
+            if (!f.lost && !verifying && performance.now() > mapPauseUntil && fixAt.th === fix.th && fixAt.tx === fix.tx) mapUpdate(pts, camAt, false);
             depthModelN++; arStat.depth++;
           }
         }
@@ -519,21 +530,29 @@ function onArFrameInner(f) {
       const cam = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
       const { obst, near } = classifyPoints(all, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
-      // dopasowanie skanu do mapy: po skoku szeroko (odnajdywanie się), normalnie delikatnie (dryf)
-      const recovering = now < recoverUntil; let matched = false;
-      if (!f.lost && near.length >= 40 && recovering && now - lastMatchAt > 300) {
+      let matched = false;
+      // po zgubieniu: zanim znów coś wpiszemy, widok musi pasować do mapy (albo być nowym miejscem)
+      if (verifying && !f.lost && now - lastMatchAt > 300) {
         lastMatchAt = now;
-        const atEdge = (m, o) => m && (Math.abs(m.dx) > o.maxXY - 1e-6 || Math.abs(m.dz) > o.maxXY - 1e-6 || Math.abs(m.dth) > o.maxTh - o.stepTh / 2);
-        const o1 = { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 }, o2 = { maxXY: 1.4, stepXY: 0.1, maxTh: 0.9, stepTh: 0.087 };
-        let m = map.matchScan(near, f.pose.x, f.pose.z, o1);
-        if (atEdge(m, o1)) { m = map.matchScan(near, f.pose.x, f.pose.z, o2); if (atEdge(m, o2)) { log("scan-match-edge", {}); m = null; } }
-        if (m && m.score - m.score0 > Math.max(3, 0.12 * m.n) && m.score > 0.35 * m.n) {
-          fix.apply(m, f.pose.x, f.pose.z, 1); fixStat.matches++;
-          log("scan-match", { dth: +(m.dth * 57.3).toFixed(1), dx: +m.dx.toFixed(2), dz: +m.dz.toFixed(2), score: +m.score.toFixed(1), score0: +m.score0.toFixed(1), n: m.n, rec: recovering });
-          if (recovering) { recoverUntil = 0; say("Już wiem, gdzie jestem."); }
-          matched = true;   // tę porcję punktów pomijamy – następna przyjdzie już w poprawionym układzie
+        if (near.length < 40) { /* za mało widać – czekamy */ }
+        else {
+          const atEdge = (m, o) => m && (Math.abs(m.dx) > o.maxXY - 1e-6 || Math.abs(m.dz) > o.maxXY - 1e-6 || Math.abs(m.dth) > o.maxTh - o.stepTh / 2);
+          const o1 = { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 }, o2 = { maxXY: 1.4, stepXY: 0.1, maxTh: 0.9, stepTh: 0.087 };
+          let m = map.matchScan(near, f.pose.x, f.pose.z, o1), edge = atEdge(m, o1);
+          if (edge) { const m2 = map.matchScan(near, f.pose.x, f.pose.z, o2); if (m2) { m = m2; edge = atEdge(m2, o2); } }
+          const v = judgeView(m, edge);
+          log("verify", { v, n: m && m.n, known: m && m.known, score0: m && +m.score0.toFixed(1), score: m && +m.score.toFixed(1), dth: m && +(m.dth * 57.3).toFixed(1), dx: m && +m.dx.toFixed(2), dz: m && +m.dz.toFixed(2) });
+          if (v === "fix") { fix.apply(m, f.pose.x, f.pose.z, 1); fixStat.matches++; }
+          if (v !== "wait") {
+            verifying = false; matched = v === "fix";
+            if (v !== "new") say("Już wiem, gdzie jestem.");
+          } else if (!verifyWarned && now - verifySince > 8000) {
+            verifyWarned = true;
+            say(handMode ? "To mi nie pasuje do mapy. Wróć w miejsce, które już zmapowałeś, i rozejrzyj się powoli." : "Nie pasuje mi to do mapy. Chwilę się rozejrzę.");
+          }
         }
       }
+      const recovering = verifying;
       if (mapOk && !recovering && !matched) mapUpdate(boxes.length ? f.sampleDepth(48, 36, inBox) : all, cam, true);
     }
   }
@@ -665,6 +684,16 @@ document.querySelectorAll("[data-cmd]").forEach((b) => (b.onclick = () => doComm
 $("#btnLog").onclick = downloadLog;
 $("#btnPico").onclick = connectPico;
 $("#btnClearMap").onclick = clearMap;
+$("#btnRestoreMap").onclick = () => {
+  if (arRunning || running) return say("Najpierw naciśnij Stop.");
+  let b = null; try { b = JSON.parse(localStorage.getItem(MAP_BACKUP_KEY) || "null"); } catch {}
+  if (!b || !b.map) return say("Nie mam zapasowej mapy.");
+  const when = new Date(b.at).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
+  if (!confirm(`Przywrócić mapę sprzed zgubienia z godziny ${when}? Obecna mapa zostanie zastąpiona.`)) return;
+  localStorage.setItem(MAP_KEY, JSON.stringify(b.map)); map = GridMap.fromJSON(b.map); log("map-restore", { at: b.at, why: b.why });
+  const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, { x: 0, z: 0, heading: 0 }, {});
+  say("Przywróciłem mapę sprzed zgubienia.");
+};
 $("#btnUndoMap").onclick = () => {
   const snap = snaps.find((q) => q.t < performance.now() - 9000) || snaps[snaps.length - 1];
   if (!map || !snap) return say("Nie mam starszej wersji mapy.");
