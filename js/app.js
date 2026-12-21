@@ -10,7 +10,7 @@ const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.2";
+const VERSION = "0.5.3";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -366,6 +366,8 @@ async function startCameraMode() {
 
 /* ---------- tryb z mapą: ARCore ---------- */
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
+// statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
+const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode() {
   if (running || arRunning) return;
@@ -395,10 +397,12 @@ async function startArMode() {
 }
 function onArFrame(f) {
   const now = performance.now();
+  arStat.frames++;
   if (!f.pose) return;
   lastPose = f.pose; sensors.yaw = (-f.pose.heading * 180) / Math.PI;
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
   if (!detBusy && !mind.busy) {
+    const grabAt = performance.now();   // opóźnienie liczone od zrobienia klatki (z kopiowaniem obrazu)
     const img = f.grabImage(640);
     if (img) {
       lastImage = img; detBusy = true; grabN++;
@@ -411,6 +415,7 @@ function onArFrame(f) {
         for (let r = 0; r < 15; r++) for (let c = 0; c < 20; c++) { const u = (c + 0.5) / 20, v = (r + 0.5) / 15; arSamples.push([u, v, f.depthAt(u, v)]); }
       }
       detect(arDet, img).then(async (r) => {
+        arStat.det++; arStat.lat.push(performance.now() - grabAt);
         detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
         drawThumb(img, r.boxes);
         if (withDepth) {
@@ -422,7 +427,7 @@ function onArFrame(f) {
             const bx = boxesNorm(), skip = bx.length ? (u, v) => bx.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2) : null;
             const pts = unprojectDepthMap(d.depth, d.width, d.height, d.depth_range, snap, { scale: modelScale, skip });
             mapUpdate(pts, camAt, false);
-            depthModelN++;
+            depthModelN++; arStat.depth++;
           }
         }
       }).catch((e) => log("det-error", { err: e.message })).finally(() => { detBusy = false; });
@@ -499,12 +504,27 @@ function showMove(move, state, sub) {
   $("#stateLine").textContent = (STATE_NAMES[state] || state) + (sub ? ` · ${sub}` : "");
 }
 function updateStats() {
-  $("#stFps").textContent = fps.toFixed(1); $("#stDet").textContent = Math.round(detMs);
-  $("#stDepth").textContent = arRunning && !arDepth ? "AR" : Math.round(depthMs);
+  if (arRunning) {
+    const now = performance.now(), dt = (now - arStat.t) / 1000;
+    if (dt >= 1) {
+      const lat = arStat.lat.length ? arStat.lat.reduce((a, b) => a + b, 0) / arStat.lat.length : 0;
+      arStat.out = { fps: arStat.frames / dt, det: arStat.det / dt, depth: arStat.depth / dt, lat };
+      arStat.frames = arStat.det = arStat.depth = 0; arStat.lat = []; arStat.t = now;
+    }
+    const o = arStat.out;
+    setStat("stFps", o.fps.toFixed(0), "AR kl/s"); setStat("stDet", o.det.toFixed(1), "detekcja/s");
+    setStat("stDepth", arDepth ? o.depth.toFixed(1) : "–", "głębia/s"); setStat("stTilt", Math.round(o.lat), "opóźn. ms");
+    $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
+    $("#stYaw").textContent = Math.round(sensors.yaw) + "°";
+    log("arstats", { fps: +o.fps.toFixed(1), det: +o.det.toFixed(2), depth: +o.depth.toFixed(2), lat: Math.round(o.lat), detMs: Math.round(detMs), depthMs: Math.round(depthMs) });
+    return;
+  }
+  setStat("stFps", fps.toFixed(1), "cykli/s"); setStat("stDet", Math.round(detMs), "det ms");
+  setStat("stDepth", Math.round(depthMs), "głębia ms"); setStat("stTilt", sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–", "pochyl.");
   $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
-  $("#stTilt").textContent = sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–";
   $("#stYaw").textContent = Math.round(sensors.yaw) + "°";
 }
+function setStat(id, value, label) { const el = $("#" + id); el.textContent = value; const sp = el.nextElementSibling; if (sp && sp.textContent !== label) sp.textContent = label; }
 function drawLoop() {
   const ov = $("#ov"), ctx = ov.getContext("2d"), radar = $("#radar"), rc = radar.getContext("2d");
   const step = () => {
