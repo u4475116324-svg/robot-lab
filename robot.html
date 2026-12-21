@@ -50,6 +50,7 @@
   html.ar section { background:rgba(13,15,18,.72); }
   html.ar .noar { display:none !important; }
   html.ar .aronly { display:block; }
+  html.ar button.aronly { display:inline-block; }
   html.ar #ui { max-height:100vh; overflow-y:auto; }
 </style>
 </head>
@@ -104,6 +105,7 @@
   <div class="row">
     <button id="btnRemember">📍 Zapamiętaj miejsce</button>
     <button data-cmd="where">Gdzie jesteś?</button>
+    <button id="btnUndoMap" class="aronly">↶ Cofnij mapę (~10 s)</button>
   </div>
   <div id="mindState"></div>
   <div class="dim" style="margin-top:6px">Głosem: „chodź”, „szukaj mnie”, „goń kota”, „chowaj się”, „co widzisz?”, „stop”,
@@ -114,7 +116,8 @@
   <details>
     <summary>Jak testować</summary>
     <p class="dim"><b>🗺️ Mapuj z ręki (polecane na początek):</b> wyczyść mapę, stań nad bazą z telefonem skierowanym tak, jak będzie stał robot,
-      i naciśnij „Mapuj z ręki”. Trzymaj telefon na wysokości pasa, kamerą lekko w dół, idź powoli i obracaj się wolno. W każdym pokoju powiedz „to jest kuchnia” itd.
+      i naciśnij „Mapuj z ręki”. Trzymaj telefon na wysokości pasa, kamerą lekko w dół, idź powoli i obracaj się wolno.
+      Drzwi otwórz wcześniej i nie zasłaniaj kamery ręką – duże ruchome rzeczy przed kamerą mylą ARCore. Gdy mapa się rozjedzie, „↶ Cofnij mapę”. W każdym pokoju powiedz „to jest kuchnia” itd.
       Na koniec Stop. Potem postaw robota (telefon) na bazie, przodem w tę samą stronę, i „Start z mapą” – robot korzysta z tej mapy i tylko ją uzupełnia.</p>
     <p class="dim"><b>Z mapą (ARCore):</b> postaw telefon w miejscu, które będzie „bazą”, i naciśnij start. Przejedź spokojnie po mieszkaniu
       (Ty jesteś silnikami – rób to, co każe strzałka, albo jedź sam przy pierwszym objeździe) i w każdym pokoju powiedz „to jest kuchnia”, „to jest sypialnia” itd.
@@ -178,6 +181,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.5.8"></script>
+<script type="module" src="js/app.js?v=0.5.9"></script>
 </body>
 </html>

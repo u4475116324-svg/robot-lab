@@ -236,3 +236,27 @@ export class PoseFix {
   }
 }
 function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+
+// Strażnik pozycji: wykrywa „lot” ARCore (pozycja szybsza niż idzie człowiek albo skok w jednej klatce)
+// i moment, gdy pozycja się uspokoi (1 s bez ruchu szybszego niż 0,8 m/s). update() zwraca "start", "end" albo null.
+export class PoseGuard {
+  constructor({ maxSpeed = 1.8, maxStep = 0.3, calmSpeed = 0.8, calmMs = 1000 } = {}) {
+    Object.assign(this, { maxSpeed, maxStep, calmSpeed, calmMs }); this.hist = []; this.prev = null; this.active = false; this.since = 0; this.calmSince = 0;
+  }
+  update(raw, now, lost = false) {
+    this.hist.push({ t: now, x: raw.x, z: raw.z }); while (this.hist.length && now - this.hist[0].t > 600) this.hist.shift();
+    const h0 = this.hist[0], dt = (now - h0.t) / 1000;
+    this.speed = dt > 0.3 ? Math.hypot(raw.x - h0.x, raw.z - h0.z) / dt : 0;
+    this.step = this.prev ? Math.hypot(raw.x - this.prev.x, raw.z - this.prev.z) : 0;
+    this.turn = this.prev && raw.heading != null ? Math.abs(wrapA(raw.heading - this.prev.h)) : 0;
+    this.prev = { x: raw.x, z: raw.z, h: raw.heading };
+    if (!this.active) {
+      // obrót o ponad 40° w jednej klatce (~50 ms) też jest niemożliwy – to błąd ARCore
+      if (this.speed > this.maxSpeed || this.step > this.maxStep || this.turn > 0.7) { this.active = true; this.since = now; this.calmSince = 0; return "start"; }
+      return null;
+    }
+    if (this.speed < this.calmSpeed && this.step < 0.1 && this.turn < 0.3 && !lost) { if (!this.calmSince) this.calmSince = now; } else this.calmSince = 0;
+    if (this.calmSince && now - this.calmSince >= this.calmMs) { this.active = false; this.hist = []; return "end"; }
+    return null;
+  }
+}

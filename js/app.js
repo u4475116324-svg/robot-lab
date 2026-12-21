@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.8";
-import { GridMap } from "./map.js?v=0.5.8";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "./xr.js?v=0.5.8";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.8";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.9";
+import { GridMap } from "./map.js?v=0.5.9";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard } from "./xr.js?v=0.5.9";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.9";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.8";
+const VERSION = "0.5.9";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -71,9 +71,15 @@ function applyBrainConfig() { brain.setConfig(brainConfig()); }
 
 /* ---------- log ---------- */
 function log(type, data) { logBuf.push({ t: Math.round(performance.now() - t0), type, ...data }); if (logBuf.length > 30000) logBuf.splice(0, 5000); }
+// log trzymamy też w telefonie (ostatnie 4000 zdarzeń), żeby przeładowanie strony go nie kasowało
+const LOG_KEY = "robot-log-cur", LOG_PREV_KEY = "robot-log-prev";
+try { const cur = localStorage.getItem(LOG_KEY); if (cur) localStorage.setItem(LOG_PREV_KEY, cur); localStorage.removeItem(LOG_KEY); } catch {}
+setInterval(() => { try { if (logBuf.length > 3) localStorage.setItem(LOG_KEY, JSON.stringify({ version: VERSION, at: new Date().toISOString(), events: logBuf.slice(-4000) })); } catch {} }, 5000);
 function downloadLog() {
   const safe = { ...settings, mindKey: settings.mindKey ? "***" : "" };
-  const blob = new Blob([JSON.stringify({ version: VERSION, ua: navigator.userAgent, settings: safe, events: logBuf, map: map ? map.toJSON() : null })], { type: "application/json" });
+  let prev = null; try { prev = JSON.parse(localStorage.getItem(LOG_PREV_KEY) || "null"); } catch {}
+  const m = map || loadMap();
+  const blob = new Blob([JSON.stringify({ version: VERSION, ua: navigator.userAgent, settings: safe, events: logBuf, map: m ? m.toJSON() : null, previous: prev })], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = `robot-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -374,7 +380,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let handMode = false, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false) {
   if (running || arRunning) return;
@@ -391,7 +397,8 @@ async function startArMode(hand = false) {
   if (!map) map = new GridMap();
   if (!map.places.baza) map.setPlace("baza", 0, 0);
   brain.setMap(map); floorState = {}; trackOk = true;
-  fix = new PoseFix(); prevRaw = prevFixed = null; recoverUntil = mapPauseUntil = 0; fixStat = { jumps: 0, matches: 0 };
+  fix = new PoseFix(); prevRaw = prevFixed = null; recoverUntil = mapPauseUntil = 0; fixStat = { jumps: 0, matches: 0, glitches: 0 };
+  guard = new PoseGuard(); glitch = null; snaps = []; lastSnapAt = 0; lastGoodPose = null;
   ar = new ARSession({ root: $("#ui"), onFrame: onArFrame, onEnd: onArEnd });
   ar.flipY = settings.flipY;
   try { await ar.start(); }
@@ -420,21 +427,33 @@ function onArFrameInner(f) {
   // --- pilnowanie pozycji: skok ARCore (przewrócenie, utrata śledzenia) -> sklejamy układ i odnajdujemy się na mapie
   const raw = f.pose;
   if (f.lost) lastLostAt = now;
-  if (prevRaw && prevFixed && now - lastLostAt < 3000) {
-    const jump = Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z), turn = Math.abs(wrapA(raw.heading - prevRaw.heading));
-    if (jump > 0.3 || turn > 0.7) {
-      fix.anchor(raw, prevFixed); fixStat.jumps++;
-      recoverUntil = now + 8000; mapPauseUntil = now + 1500;
-      log("pose-jump", { jump: +jump.toFixed(2), turn: +turn.toFixed(2), afterLost: true });
-      say("Ojej, zgubiłem się. Odnajduję się na mapie.");
-    }
+  // --- strażnik: pozycja nie może „lecieć” szybciej niż idzie człowiek (np. drzwi przesunięte przed kamerą)
+  const ge = guard.update(raw, now, f.lost);
+  if (ge === "start" && prevFixed) {
+    glitch = { since: now, good: lastGoodPose || prevFixed };
+    fixStat.glitches++; mapPauseUntil = Infinity;
+    const snap = snaps.find((q) => q.t < now - 3000) || snaps[snaps.length - 1];   // mapa sprzed błędu
+    if (snap) { map.occ.set(snap.occ); map.trail.length = Math.min(map.trail.length, snap.trailN); }
+    log("pose-glitch", { speed: +guard.speed.toFixed(2), jump: +guard.step.toFixed(2), restored: !!snap });
+    say(handMode ? "Zgubiłem się. Stań na chwilę i spójrz spokojnie na ściany." : "Ojej, zgubiłem się. Odnajduję się na mapie.");
+  } else if (ge === "end" && glitch) {
+    // pozycja się uspokoiła: sklejamy z ostatnią dobrą pozycją i dopasowujemy widok do mapy
+    fix.anchor(raw, glitch.good); fixStat.jumps++;
+    log("pose-glitch-end", { ms: Math.round(now - glitch.since) });
+    glitch = null; mapPauseUntil = now + 500; recoverUntil = now + 10000;
   }
-  else if (prevRaw && (Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z) > 0.3 || Math.abs(wrapA(raw.heading - prevRaw.heading)) > 0.7))
-    log("pose-jump", { jump: +Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z).toFixed(2), turn: +Math.abs(wrapA(raw.heading - prevRaw.heading)).toFixed(2), afterLost: false });   // poprawka ARCore – zostawiamy
+  if (glitch) {
+    prevRaw = { ...raw };
+    f = { ...f, lost: true };   // na czas błędu: nic na mapę, robot stoi
+  }
   prevRaw = { ...raw };
   const pose = fix.pose(raw);
   prevFixed = pose;
   const mapOk = !f.lost && now > mapPauseUntil;   // bez pewnej pozycji nic nie wpisujemy na mapę
+  if (mapOk && now >= recoverUntil) {
+    lastGoodPose = pose;
+    if (now - lastSnapAt > 2000) { lastSnapAt = now; snaps.unshift({ t: now, occ: map.occ.slice(), trailN: map.trail.length }); if (snaps.length > 6) snaps.pop(); }
+  }
   // od tej chwili wszystko w układzie mapy (poprawiona pozycja)
   const rawSample = f.sampleDepth;
   f = { ...f, pose, sampleDepth: (c, r, sk) => fix.pts3(rawSample(c, r, sk)), rawPose: raw };
@@ -509,7 +528,8 @@ function onArFrameInner(f) {
       if (mapOk && !recovering && !matched) mapUpdate(boxes.length ? f.sampleDepth(48, 36, inBox) : all, cam, true);
     }
   }
-  if (!handMode) decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
+  if (glitch) { showMove("stop", brain.state, "zgubiony"); sendMotors("stop"); }
+  else if (!handMode) decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
@@ -527,7 +547,7 @@ function onArEnd() {
   arRunning = false; document.documentElement.classList.remove("ar");
   if (handMode && map) { map.hand = true; saveMap(); say("Mapa z ręki zapisana. Teraz postaw mnie na bazie, przodem tak jak na początku."); }
   handMode = false;
-  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
+  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, glitches: fixStat.glitches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
   cleanup();
 }
 function drawThumb(img, boxes) {
@@ -635,6 +655,12 @@ document.querySelectorAll("[data-cmd]").forEach((b) => (b.onclick = () => doComm
 $("#btnLog").onclick = downloadLog;
 $("#btnPico").onclick = connectPico;
 $("#btnClearMap").onclick = clearMap;
+$("#btnUndoMap").onclick = () => {
+  const snap = snaps.find((q) => q.t < performance.now() - 9000) || snaps[snaps.length - 1];
+  if (!map || !snap) return say("Nie mam starszej wersji mapy.");
+  map.occ.set(snap.occ); map.trail.length = Math.min(map.trail.length, snap.trailN); snaps = snaps.filter((q) => q.t <= snap.t);
+  saveMap(); log("map-undo", {}); say("Cofnąłem mapę o kilka sekund.");
+};
 $("#btnRemember").onclick = () => { const n = prompt("Nazwa miejsca (np. kuchnia, kryjówka):"); if (n) doCommand("remember", n); };
 $("#btnMindLoad").onclick = async () => { if (await ensureMind()) say("Mój mądry tryb jest gotowy."); };
 $("#ver").textContent = "v" + VERSION;

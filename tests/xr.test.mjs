@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard } from "../js/xr.js";
 import { GridMap } from "../js/map.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
@@ -97,5 +97,18 @@ t("podłoga widziana z wysokości ręki (1,2 m), stół nie myli podłogi", () =
   assert.ok(Math.abs(r.floorY) < 0.03, "podłoga " + r.floorY);
   const nz = []; for (let i = 1; i < r.near.length; i += 2) nz.push(r.near[i]);
   assert.ok(nz.length > 5 && nz.every((z) => z < -2.1), "przeszkoda tylko kanapa (stół wyżej niż 50 cm – robot przejedzie pod nim)");
+});
+t("strażnik pozycji: zwykły spacer OK, „lot” po otwarciu drzwi wykryty i zakończony", () => {
+  const g = new PoseGuard(); let t = 0, x = 0, ev = [];
+  const step = (dx, n, h = 0) => { for (let i = 0; i < n; i++) { t += 50; x += dx; const e = g.update({ x, z: 0, heading: h }, t); if (e) ev.push([e, t]); } };
+  step(0.06, 100);            // 1,2 m/s – szybki marsz
+  assert.deepEqual(ev, [], "spacer bez alarmu");
+  step(0.2, 30);              // 4 m/s przez 1,5 s – ARCore „leci”
+  assert.equal(ev[0][0], "start");
+  step(0, 10); assert.equal(ev.length, 1, "jeszcze nie spokojnie (za krótko)");
+  step(0.01, 30);             // 0,2 m/s – uspokojone
+  assert.equal(ev[1][0], "end");
+  const g2 = new PoseGuard(); g2.update({ x: 0, z: 0, heading: 0 }, 0); g2.update({ x: 0, z: 0, heading: 0 }, 50);
+  assert.equal(g2.update({ x: 0, z: 0, heading: 1.2 }, 100), "start", "nagły obrót o 70° w klatce");
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);
