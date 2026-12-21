@@ -347,5 +347,19 @@ t("ściana, której nie ma na mapie: robot ją zapamiętuje i objeżdża przez p
   let flips = 0; for (let i = 2; i < moves.length; i++) if (/Left/.test(moves[i]) && /Right/.test(moves[i - 1]) || /Right/.test(moves[i]) && /Left/.test(moves[i - 1])) flips++;
   assert.ok(flips <= 2, "szarpanie lewo-prawo: " + flips);
 });
+t("bez głębi („nic nie widzę”) robot w trasie stoi; mocnej przeszkody nie zmaże widok podłogi pod meblem", () => {
+  const map = new GridMap(), b = new Brain({ useMind: false }, map);
+  for (let z = 0; z >= -3; z -= 0.05) for (let x = -0.5; x <= 0.5; x += 0.05) map.addFree(x, z, 100);
+  map.setPlace("kuchnia", 0, -3); map.hand = true;
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  let r = b.update({ dets: [], scan: free, pose: { x: 0, z: 0, heading: 0 } }, 100);
+  r = b.update({ dets: [], scan: { front: 0, leftFree: 0, rightFree: 0, blind: true }, pose: { x: 0, z: -0.5, heading: 0 } }, 300);
+  assert.equal(r.move, "stop"); assert.equal(r.detail, "nic nie widzę");
+  // przeszkoda przed robotem (zatrzymanie) -> kamera widzi pod meblem podłogę -> przeszkoda zostaje
+  r = b.update({ dets: [], scan: { front: 0.3, leftFree: 1, rightFree: 1 }, pose: { x: 0, z: -0.5, heading: 0 } }, 500);
+  const c = map.cell(0, -0.8); const before = map.tmp[c];
+  for (let i = 0; i < 50; i++) map.addTmpFree(0, -0.8, 3);
+  assert.ok(before >= 90 && map.tmp[c] === before, "przeszkoda została: " + before + " -> " + map.tmp[c]);
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

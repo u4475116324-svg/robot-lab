@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.0";
-import { GridMap } from "./map.js?v=0.6.0";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.6.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.1";
+import { GridMap } from "./map.js?v=0.6.1";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.6.1";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.1";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.0";
+const VERSION = "0.6.1";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -330,7 +330,9 @@ let lastDets = [], lastBoxes = [], srcW = 1, srcH = 1, lastScan = null, lastScan
 let cycleLogN = 0;
 let fps = 0, detMs = 0, depthMs = 0, secN = 0, secStart = performance.now(), lastRes = null;
 function decide(now) {
-  const scan = now - lastScanAt < 1500 ? lastScan : null;
+  let scan = now - lastScanAt < 1500 ? lastScan : null;
+  // w trybie z mapą brak świeżej głębi = „nie widzę” (stop), a nie „droga wolna”
+  if (!scan && arRunning) scan = { front: 0, leftFree: 0, rightFree: 0, freestAngle: 0, blind: true };
   const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw, pose: currentPose() }, now);
   lastRes = res;
   if (res.say) say(res.say);
@@ -338,7 +340,7 @@ function decide(now) {
   showMove(res.move, res.state, res.sub, res.detail);
   cue(res.move, res.state, res.detail); sendMotors(res.move);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
-    state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan ? +scan.front.toFixed(2) : null,
+    state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
@@ -391,7 +393,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false) {
   if (running || arRunning) return;
@@ -534,6 +536,13 @@ function onArFrameInner(f) {
       const cam = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
       const { obst, near } = classifyPoints(all, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
+      // ostrożna pamięć: głębia z dołu „miga” (0,3 m -> 4 m w ułamku sekundy, np. gdy widzi pod meblem na nóżkach).
+      // Bierzemy najmniejszą odległość z ostatniej ~1,2 s w tym samym kierunku, pomniejszoną o przejechaną drogę.
+      frontHist.push({ t: now, front: lastScan.front, h: f.pose.heading, x: f.pose.x, z: f.pose.z });
+      while (frontHist.length && now - frontHist[0].t > 1200) frontHist.shift();
+      let eff = lastScan.front;
+      for (const q of frontHist) if (Math.abs(wrapA(q.h - f.pose.heading)) < 0.25) eff = Math.min(eff, q.front - Math.hypot(f.pose.x - q.x, f.pose.z - q.z));
+      lastScan = { ...lastScan, front: Math.max(0, eff), rawFront: lastScan.front };
       let matched = false;
       // po zgubieniu: zanim znów coś wpiszemy, widok musi pasować do mapy (albo być nowym miejscem)
       if (verifying && !f.lost && now - lastMatchAt > 300) {
@@ -573,7 +582,7 @@ function mapUpdate(pts, cam, fromAR) {
   const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: (handMode ? 100 : settings.camHeightCm) / 100, cam });
   // robot jeździ po mapie zrobionej z ręki: mapy NIE zmienia; to, co widzi z dołu, trafia do warstwy tymczasowej
   if (map.hand && !handMode) {
-    for (let i = 0; i < floor.length; i += 2) map.addTmpFree(floor[i], floor[i + 1], 10);
+    for (let i = 0; i < floor.length; i += 2) map.addTmpFree(floor[i], floor[i + 1], 3);
     for (let i = 0; i < near.length; i += 2) map.addTmpObstacle(near[i], near[i + 1], 15);
     return;
   }

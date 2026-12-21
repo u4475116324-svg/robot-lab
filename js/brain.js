@@ -443,6 +443,8 @@ export class Brain {
     }
     const s = this.seg, tg = s.tgt;
     const errTo = () => wrap(Math.atan2(tg.x - pose.x, -(tg.z - pose.z)) - pose.heading);
+    // głębia nic nie mówi (kamera za blisko mebla, zasłonięta): stoimy, nie jedziemy „na ślepo”
+    if (inp.scan && inp.scan.blind) { this.detail = "nic nie widzę"; return "stop"; }
     if (s.phase === "turn") {
       const err = errTo();
       if (Math.abs(err) < 0.12) { s.phase = "drive"; s.start = { x: pose.x, z: pose.z }; }
@@ -456,7 +458,7 @@ export class Brain {
         s.stamped = true; this.blockedN = (this.blockedN || 0) + 1;
         const f = inp.scan && inp.scan.front > 0 ? Math.min(inp.scan.front, 1) : 0.35, h = pose.heading;
         const sx = Math.sin(h), sz = -Math.cos(h), px = Math.cos(h), pz = Math.sin(h);
-        const put = this.map.addTmpObstacle ? (x, z) => this.map.addTmpObstacle(x, z, 80) : (x, z) => this.map.addObstacle(x, z, 60);
+        const put = this.map.addTmpObstacle ? (x, z) => this.map.addTmpObstacle(x, z, 100) : (x, z) => this.map.addObstacle(x, z, 60);
         for (let o = -0.2; o <= 0.2001; o += 0.05) for (const extra of [0, 0.05]) put(pose.x + sx * (f + extra) + px * o, pose.z + sz * (f + extra) + pz * o);
       }
       this.seg = { phase: "pause", t: now }; return "stop";

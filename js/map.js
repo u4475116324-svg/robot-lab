@@ -76,7 +76,9 @@ export class GridMap {
 
   // warstwa tymczasowa: to, co robot widzi z dołu podczas jazdy po mapie z ręki – pomaga omijać, ale nie psuje mapy
   addTmpObstacle(x, z, w = 15) { const c = this.cell(x, z); if (c >= 0) this.tmp[c] = Math.min(100, this.tmp[c] + w); }
-  addTmpFree(x, z, w = 10) { const c = this.cell(x, z); if (c >= 0 && this.tmp[c] > 0) this.tmp[c] = Math.max(0, this.tmp[c] - w); }
+  // podłoga czyści tylko słabe (migające) przeszkody tymczasowe – mocnej (robot się zatrzymał) nie zmaże,
+  // bo pod meblem na nóżkach kamera z dołu widzi podłogę, choć robot się tam nie zmieści
+  addTmpFree(x, z, w = 3) { const c = this.cell(x, z); if (c >= 0 && this.tmp[c] > 0 && this.tmp[c] < 50) this.tmp[c] = Math.max(0, this.tmp[c] - w); }
   decayTmp(k = 0.85) { const t = this.tmp; for (let i = 0; i < t.length; i++) if (t[i]) t[i] = Math.trunc(t[i] * k); }
   clearTmp() { this.tmp.fill(0); }
   addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
