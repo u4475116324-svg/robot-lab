@@ -227,6 +227,28 @@
 </section>
 
 <section>
+  <h2>5e. Segmentacja: gdzie jest podłoga (SegFormer-B0, ADE20K)</h2>
+  <p class="dim">Model koloruje każdy piksel: podłoga, dywan, ściana, meble… Pomysł: podłoga i dywan nigdy nie są przeszkodą
+    (kartka, odblask na płytkach), a granica podłogi w obrazie + wysokość i pochylenie telefonu dają odległość do mebla
+    nawet wtedy, gdy głębia go nie widzi. Tu sprawdzamy szybkość i czy podłoga jest dobrze rozpoznawana z dołu.</p>
+  <div class="row">
+    <label>Rozmiar
+      <select id="segSize"><option value="256">256</option><option value="320" selected>320</option><option value="512">512</option></select>
+    </label>
+    <button id="btnSegLoad" class="primary">Wczytaj</button>
+    <button id="btnSegRun" disabled>Na żywo</button>
+    <button id="btnSegBench" disabled>Test: 20 klatek × 3 rozmiary</button>
+  </div>
+  <div class="status" id="segStatus"></div>
+  <div style="display:flex;gap:8px;margin-top:8px">
+    <canvas id="segFrame" style="max-width:48%;border-radius:8px" width="10" height="10"></canvas>
+    <canvas id="segMask" style="max-width:48%;border-radius:8px" width="10" height="10"></canvas>
+  </div>
+  <p class="dim">Kolory: <b style="color:#3ddc84">podłoga</b>, <b style="color:#9be29b">dywan</b>, <b style="color:#4da3ff">ściana</b>,
+    <b style="color:#ffb020">meble</b>, <b style="color:#ff5c5c">człowiek</b>, szary – reszta.</p>
+</section>
+
+<section>
   <h2>6. Raport</h2>
   <div class="row"><button id="btnReport">Kopiuj raport</button></div>
   <textarea id="report" readonly placeholder="Tu pojawi się raport do wklejenia w czacie."></textarea>
@@ -677,6 +699,7 @@ function buildReport() {
   L.push("", "[YOLO w ARCore]", report.xrcam ? JSON.stringify(report.xrcam) : "nie testowano");
   L.push("", "[VLM]", report.vlm ? JSON.stringify(report.vlm) : "nie testowano");
   L.push("", "[Mózg decyzyjny]", report.dec ? JSON.stringify(report.dec) : "nie testowano");
+  L.push("", "[Segmentacja podłogi]", report.seg ? JSON.stringify(report.seg) : "nie testowano");
   L.push("", "[Głos i czujniki]", `rozpoznawanie: ${report.voice.rozpoznawanie || "nie testowano"}`, `głos: ${report.voice.glos || "nie testowano"}`, `żyroskop: ${report.gyro || "nie testowano"}`);
   if (window.__errs && window.__errs.length) L.push("", "[Błędy]", ...window.__errs);
   return L.join("\n");
@@ -1028,6 +1051,77 @@ $("#btnDecBench").onclick = async () => {
     decStatus(`mediana ${med} ms na decyzję · sensowne wybory ${good}/${out.length}`);
   } catch (e) { console.error(e); decStatus("✗ błąd: " + (e.message || e)); }
   $("#btnDecBench").disabled = false;
+};
+
+/* ---------- 5e. Segmentacja (SegFormer-B0 ADE20K): podłoga / meble ---------- */
+const SEG_ID = "Xenova/segformer-b0-finetuned-ade-512-512";
+let seg = null, segLive = false;
+const segStatus = (t) => ($("#segStatus").textContent = t);
+async function loadSeg() {
+  $("#btnSegLoad").disabled = true;
+  try {
+    segStatus("wczytuję Transformers.js…");
+    TJS = TJS || (await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2"));
+    const t0 = performance.now(); let model = null, used = null; const tried = [];
+    for (const dtype of ["fp16", "fp32"]) {
+      try { model = await (TJS.AutoModelForSemanticSegmentation || TJS.AutoModel).from_pretrained(SEG_ID, { device: "webgpu", dtype, progress_callback: (p) => { if (p.status === "progress" && p.total) segStatus(`pobieram: ${(p.loaded / 1e6).toFixed(1)} / ${(p.total / 1e6).toFixed(1)} MB`); } }); used = dtype; break; }
+      catch (e) { tried.push(`${dtype}: ${String(e.message || e).slice(0, 80)}`); }
+    }
+    if (!model) throw new Error(tried.join(" | "));
+    const id2label = model.config.id2label || {}, idOf = (n) => Number(Object.keys(id2label).find((k) => id2label[k] === n));
+    const furniture = ["bed", "cabinet", "table", "chair", "sofa", "shelf", "armchair", "desk", "wardrobe", "chest of drawers", "counter", "bookcase", "coffee table", "stool", "box", "bench"].map(idOf).filter((x) => x >= 0);
+    seg = { model, used, floor: idOf("floor"), rug: idOf("rug"), wall: idOf("wall"), person: idOf("person"), furniture: new Set(furniture) };
+    report.seg = { model: SEG_ID, dtype: used, wczytanie_s: +((performance.now() - t0) / 1000).toFixed(1), pomiary: [] };
+    segStatus(`✓ wczytany (${used}) w ${((performance.now() - t0) / 1000).toFixed(0)} s · podłoga=${seg.floor}, dywan=${seg.rug}`);
+    $("#btnSegRun").disabled = false; $("#btnSegBench").disabled = false;
+  } catch (e) { console.error(e); segStatus("✗ błąd: " + (e.message || e)); report.seg = { model: SEG_ID, blad: String(e.message || e).slice(0, 300) }; }
+  $("#btnSegLoad").disabled = false;
+}
+// jedna klatka: obraz -> tensor (normalizacja ImageNet) -> model -> klasa każdego piksela (co 4. piksel)
+async function segFrame(size) {
+  if (!stream) await startCamera(), await sleep(400);
+  const vw = video.videoWidth, vh = video.videoHeight, sc = size / Math.max(vw, vh);
+  const w = Math.max(32, Math.round((vw * sc) / 32) * 32), h = Math.max(32, Math.round((vh * sc) / 32) * 32);
+  const c = $("#segFrame"); c.width = w; c.height = h; const ctx = c.getContext("2d"); ctx.drawImage(video, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data, N = w * h, data = new Float32Array(3 * N);
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let i = 0; i < N; i++) for (let k = 0; k < 3; k++) data[k * N + i] = (px[i * 4 + k] / 255 - mean[k]) / std[k];
+  const t0 = performance.now();
+  const out = await seg.model({ pixel_values: new TJS.Tensor("float32", data, [1, 3, h, w]) });
+  const logits = out.logits, [, C, lh, lw] = logits.dims, L = logits.data;
+  const tModel = performance.now() - t0;
+  const cls = new Uint8Array(lh * lw), M = lh * lw;
+  for (let i = 0; i < M; i++) { let b = 0, bv = -1e9; for (let k = 0; k < C; k++) { const v = L[k * M + i]; if (v > bv) { bv = v; b = k; } } cls[i] = b; }
+  const tAll = performance.now() - t0;
+  // maska kolorów + ile podłogi w dolnej połowie obrazu
+  const mc = $("#segMask"); mc.width = lw; mc.height = lh; const mctx = mc.getContext("2d"), img = mctx.createImageData(lw, lh);
+  let floorLow = 0, low = 0;
+  for (let i = 0; i < M; i++) {
+    const k = cls[i], col = k === seg.floor ? [61, 220, 132] : k === seg.rug ? [155, 226, 155] : k === seg.wall ? [77, 163, 255] : seg.furniture.has(k) ? [255, 176, 32] : k === seg.person ? [255, 92, 92] : [90, 90, 90];
+    img.data.set([...col, 255], i * 4);
+    if (Math.floor(i / lw) >= lh / 2) { low++; if (k === seg.floor || k === seg.rug) floorLow++; }
+  }
+  mctx.putImageData(img, 0, 0);
+  return { rozmiar: `${w}×${h}`, model_ms: Math.round(tModel), z_klasami_ms: Math.round(tAll), podloga_w_dolnej_polowie: +(floorLow / low).toFixed(2) };
+}
+$("#btnSegLoad").onclick = loadSeg;
+$("#btnSegRun").onclick = async () => {
+  segLive = !segLive; $("#btnSegRun").textContent = segLive ? "Zatrzymaj" : "Na żywo";
+  while (segLive) { try { const r = await segFrame(Number($("#segSize").value)); segStatus(`${r.rozmiar}: model ${r.model_ms} ms, razem ${r.z_klasami_ms} ms · podłoga w dolnej połowie ${Math.round(r.podloga_w_dolnej_polowie * 100)}%`); } catch (e) { segStatus("✗ " + (e.message || e)); segLive = false; } await sleep(30); }
+};
+$("#btnSegBench").onclick = async () => {
+  $("#btnSegBench").disabled = true; segLive = false;
+  try {
+    for (const size of [256, 320, 512]) {
+      segStatus(`rozmiar ${size}: rozgrzewka…`); await segFrame(size); await segFrame(size);
+      const ms = [], all = [], fl = []; let r;
+      for (let i = 0; i < 20; i++) { r = await segFrame(size); ms.push(r.model_ms); all.push(r.z_klasami_ms); fl.push(r.podloga_w_dolnej_polowie); segStatus(`rozmiar ${size}: ${i + 1}/20`); }
+      const med = (a) => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
+      report.seg.pomiary.push({ rozmiar: r.rozmiar, model_ms: med(ms), z_klasami_ms: med(all), podloga_dol: med(fl) });
+    }
+    segStatus("gotowe: " + report.seg.pomiary.map((p) => `${p.rozmiar}: ${p.z_klasami_ms} ms`).join(" · "));
+  } catch (e) { console.error(e); segStatus("✗ błąd: " + (e.message || e)); }
+  $("#btnSegBench").disabled = false;
 };
 $("#btnVlmLoad").onclick = loadVLM;
 $("#btnVlmAsk").onclick = async () => { $("#btnVlmAsk").disabled = true; try { await askVLM(); } catch (e) { vlmStatus("✗ błąd: " + (e.message || e)); } $("#btnVlmAsk").disabled = false; };
