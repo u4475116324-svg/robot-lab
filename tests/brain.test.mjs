@@ -361,5 +361,31 @@ t("bez głębi („nic nie widzę”) robot w trasie stoi; mocnej przeszkody nie
   for (let i = 0; i < 50; i++) map.addTmpFree(0, -0.8, 3);
   assert.ok(before >= 90 && map.tmp[c] === before, "przeszkoda została: " + before + " -> " + map.tmp[c]);
 });
+t("sprawdzanie drogi przed krokiem: robot jedzie tylko tyle, ile jest wolne, a przy przeszkodzie szuka objazdu", () => {
+  const map = new GridMap(), b = new Brain({ useMind: false, pathCheck: true }, map);
+  map.hand = true;
+  for (let z = 0.3; z >= -3.2; z -= 0.05) for (let x = -0.6; x <= 1.5; x += 0.05) map.addFree(x, z, 100);
+  map.setPlace("kuchnia", 0, -3);
+  // prawdziwa przeszkoda (np. kanapa na nóżkach, ARCore jej nie widzi): z = -1,5, x < 0,6
+  const wallZ = -1.5, inWall = (x) => x < 0.6;
+  // jak freeAhead: pas szerokości robota (±0,2 m), nie tylko środek
+  const trueFree = (p) => { const sz = -Math.cos(p.heading), sx = Math.sin(p.heading), px = Math.cos(p.heading), pz = Math.sin(p.heading);
+    for (let d = 0.05; d < 2.5; d += 0.05) for (let o = -0.2; o <= 0.2001; o += 0.05) { const x = p.x + sx * d + px * o, z = p.z + sz * d + pz * o; if (Math.abs(z - wallZ) < 0.03 && inWall(x) && p.z > wallZ) return d; } return 2.5; };
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [], checks = 0, minGap = 9;
+  for (let i = 0; i < 2000 && b.state === "goto"; i++) {
+    t += 100; const r = b.update({ dets: [], scan: free, pose: { ...pose } }, t); if (r.say) says.push(r.say);
+    if (b.checkReq) { const req = b.checkReq; b.checkReq = null; checks++; b.setPathCheck({ id: req.id, free: trueFree(pose) }); }
+    const m = r.move, sp = { forward: 0.03, slow: 0.02, forwardLeft: 0.02, forwardRight: 0.02 }[m] || 0;
+    if (/Left/.test(m)) pose.heading -= m === "turnLeft" ? 0.1 : 0.03;
+    if (/Right/.test(m)) pose.heading += m === "turnRight" ? 0.1 : 0.03;
+    const nx = pose.x + Math.sin(pose.heading) * sp, nz = pose.z - Math.cos(pose.heading) * sp;
+    if (inWall(nx) && pose.z > wallZ && nz <= wallZ) throw new Error("wjechał w przeszkodę przy x=" + nx.toFixed(2));
+    pose.x = nx; pose.z = nz; if (pose.z > wallZ && inWall(pose.x - 0.15)) minGap = Math.min(minGap, pose.z - wallZ);
+  }
+  assert.ok(says.some((s) => /Jestem/.test(s)), "dojechał: " + says.join(" | ") + " poz " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+  assert.ok(checks >= 2, "sprawdzał drogę przed krokami: " + checks);
+  assert.ok(minGap > 0.1, "zatrzymał się przed przeszkodą (najbliżej " + minGap.toFixed(2) + " m)");
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

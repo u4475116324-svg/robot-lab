@@ -289,3 +289,38 @@ export function judgeView(m, edge = false) {
   if (!edge && clear && m.score - m.score0 > Math.max(3, 0.2 * m.n) && m.score > 0.45 * m.n) return "fix";
   return "wait";
 }
+
+// Sprawdzenie drogi przed krokiem: ile metrów na wprost jest naprawdę wolne w pasie szerokości robota.
+// cls – klasy z segmentacji (siatka lw x lh, wiersz 0 = góra obrazu), view – {m, P} z chwili zdjęcia, floorY – wysokość podłogi.
+// Piksele podłogi/dywanu pomijamy zawsze (kartka, odblask, dywan to nie przeszkoda). Dla pozostałych:
+//  a) gdzie ich promień trafia w podłogę w pasie robota – tam stoi podstawa przeszkody,
+//  b) depthAt(u, v) (głębia w metrach) – punkt na wysokości robota w pasie (np. kanapa na nóżkach, widziana „nad” podłogą).
+// Wynik: wolna odległość (trzeci najbliższy kandydat, żeby pojedynczy błędny piksel nie blokował) i powód.
+export function freeAhead(cls, lw, lh, view, floorY, { floorIds, depthAt = null, halfW = 0.2, robotH = 0.25, minH = 0.06, maxD = 2.5 } = {}) {
+  const { m, P } = view, cx = m[12], cy = m[13], cz = m[14];
+  let fx = -m[8], fz = -m[10]; const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+  const rx = -fz, rz = fx;
+  const segC = [], depC = [];
+  for (let j = 0; j < lh; j++) for (let i = 0; i < lw; i++) {
+    if (floorIds.has(cls[j * lw + i])) continue;
+    const u = (i + 0.5) / lw, v = (j + 0.5) / lh, xn = 2 * u - 1, yn = 1 - 2 * v;
+    const dvx = (xn - P[8]) / P[0], dvy = (yn - P[9]) / P[5];
+    const wx = m[0] * dvx + m[4] * dvy - m[8], wy = m[1] * dvx + m[5] * dvy - m[9], wz = m[2] * dvx + m[6] * dvy - m[10];
+    if (wy < -1e-4 && floorY < cy) {
+      const t = (floorY - cy) / wy, ox = wx * t, oz = wz * t;
+      const fwd = ox * fx + oz * fz, lat = ox * rx + oz * rz;
+      if (fwd > 0.05 && fwd < maxD && Math.abs(lat) < halfW) segC.push(fwd);
+    }
+    if (depthAt) {
+      const d = depthAt(u, v);
+      if (d > 0.1 && d < maxD + 1) {
+        const ox = wx * d, oy = wy * d, oz = wz * d, h = cy + oy - floorY;
+        const fwd = ox * fx + oz * fz, lat = ox * rx + oz * rz;
+        if (h > minH && h < robotH && fwd > 0.05 && fwd < maxD && Math.abs(lat) < halfW) depC.push(fwd);
+      }
+    }
+  }
+  const third = (a) => (a.length >= 3 ? a.sort((x, y) => x - y)[2] : Infinity);
+  const a = third(segC), b = third(depC);
+  return { free: Math.min(maxD, a, b), why: a <= b ? (a < Infinity ? "seg" : null) : "depth", nSeg: segC.length, nDepth: depC.length };
+}

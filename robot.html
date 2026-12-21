@@ -144,6 +144,9 @@
       <label class="chk"><input type="checkbox" id="set-cues"> mów polecenia ruchu</label>
       <label class="chk"><input type="checkbox" id="set-voice"> głos robota</label>
       <label class="chk"><input type="checkbox" id="set-flipY"> obraz z ARCore odwrócony (zmień, jeśli podgląd jest do góry nogami)</label>
+      <label class="chk"><input type="checkbox" id="set-pathCheck"> przed każdym krokiem sprawdzaj drogę (segmentacja podłogi + głębia YOLO, ok. pół sekundy postoju)</label>
+      <label>Segmentacja – rozmiar obrazu <select id="set-segSize"><option value="256">256 (szybciej)</option><option value="320">320</option><option value="384">384 (dokładniej)</option></select></label>
+      <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
       <label>Słuchanie ciągłe: maks. słów w komendzie <input type="number" id="set-maxWords" step="1" min="2" max="12"></label>
     </div>
@@ -182,6 +185,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.6.1"></script>
+<script type="module" src="js/app.js?v=0.6.2"></script>
 </body>
 </html>

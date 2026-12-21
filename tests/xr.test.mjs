@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "../js/xr.js";
 import { GridMap } from "../js/map.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
@@ -144,5 +144,49 @@ t("obrócony o 90° widok w znanym pokoju: dopasowanie go nie „naprawia” na 
   const m = map.matchScan(seen, P0.x, P0.z, o1);
   const edge = Math.abs(m.dx) > o1.maxXY - 1e-6 || Math.abs(m.dz) > o1.maxXY - 1e-6 || Math.abs(m.dth) > o1.maxTh - o1.stepTh / 2;
   assert.equal(judgeView(m, edge), "wait", JSON.stringify({ ...m, edge }));
+});
+// kamera 15 cm nad podłogą, patrzy prosto przed siebie (-z), pionowy kadr; siatka klas 40 x 60
+function fakeView() {
+  const m = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.15,0,1]), P = new Float32Array(16);
+  P[0] = 1 / Math.tan(0.35); P[5] = 1 / Math.tan(0.55);   // ok. 40° x 63°
+  return { m, P };
+}
+// do testu: dla piksela (u, v) – gdzie promień trafia w świat złożony z podłogi i przeszkody (pionowy prostokąt)
+function castScene(view, u, v, box) {
+  const { m, P } = view, xn = 2 * u - 1, yn = 1 - 2 * v, dx = (xn - P[8]) / P[0], dy = (yn - P[9]) / P[5];
+  // przeszkoda: płaszczyzna z = -box.d, x w [x1, x2], wysokość y w [y1, y2]
+  const t = box.d; const hx = dx * t, hy = 0.15 + dy * t;
+  if (hx >= box.x1 && hx <= box.x2 && hy >= box.y1 && hy <= box.y2) return { cls: box.cls, d: t };
+  if (dy < 0) { const tf = 0.15 / -dy; return { cls: 3, d: tf }; }   // podłoga (klasa 3)
+  return { cls: 0, d: 6 };                                            // ściana daleko
+}
+function makeScene(box) {
+  const view = fakeView(), lw = 40, lh = 60, cls = new Uint8Array(lw * lh), dep = new Float32Array(lw * lh);
+  for (let j = 0; j < lh; j++) for (let i = 0; i < lw; i++) { const r = castScene(view, (i + 0.5) / lw, (j + 0.5) / lh, box); cls[j * lw + i] = r.cls; dep[j * lw + i] = r.d; }
+  const depthAt = (u, v) => dep[Math.min(lh - 1, Math.floor(v * lh)) * lw + Math.min(lw - 1, Math.floor(u * lw))];
+  return { view, lw, lh, cls, depthAt };
+}
+const FLOOR = new Set([3, 28]);
+t("sprawdzenie drogi: pudełko na podłodze 0,8 m przed robotem", () => {
+  const S = makeScene({ d: 0.8, x1: -0.15, x2: 0.15, y1: 0, y2: 0.2, cls: 41 });
+  const r = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR, depthAt: S.depthAt });
+  assert.ok(Math.abs(r.free - 0.8) < 0.12, JSON.stringify(r));
+});
+t("sprawdzenie drogi: kanapa na nóżkach (prześwit 12 cm) 0,6 m przed robotem – podłoga pod nią nie myli", () => {
+  const S = makeScene({ d: 0.6, x1: -0.8, x2: 0.8, y1: 0.12, y2: 0.45, cls: 23 });
+  const r = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR, depthAt: S.depthAt, robotH: 0.25 });
+  assert.ok(Math.abs(r.free - 0.6) < 0.1 && r.why === "depth", JSON.stringify(r));
+  const noDepth = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR });
+  assert.ok(noDepth.free > 1.5, "sama segmentacja widzi tylko podłogę pod kanapą: " + JSON.stringify(noDepth));
+});
+t("sprawdzenie drogi: stół wysoko (blat 70 cm) – robot pod nim przejedzie; sama podłoga – wolne", () => {
+  const S = makeScene({ d: 0.7, x1: -0.6, x2: 0.6, y1: 0.68, y2: 0.75, cls: 15 });
+  const r = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR, depthAt: S.depthAt, robotH: 0.25 });
+  assert.ok(r.free > 2, JSON.stringify(r));
+});
+t("sprawdzenie drogi: przeszkoda z boku poza pasem robota nie blokuje", () => {
+  const S = makeScene({ d: 0.7, x1: 0.35, x2: 0.7, y1: 0, y2: 0.4, cls: 10 });
+  const r = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR, depthAt: S.depthAt });
+  assert.ok(r.free > 2, JSON.stringify(r));
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

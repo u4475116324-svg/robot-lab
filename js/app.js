@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.1";
-import { GridMap } from "./map.js?v=0.6.1";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.6.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.2";
+import { GridMap } from "./map.js?v=0.6.2";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.2";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.2";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.1";
+const VERSION = "0.6.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -32,7 +32,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
-  arDepthModel: false, maxWords: 5,
+  arDepthModel: false, maxWords: 5, pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -44,7 +44,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -337,6 +337,7 @@ function decide(now) {
   lastRes = res;
   if (res.say) say(res.say);
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
+  if (brain.checkReq) { pendingCheck = brain.checkReq; brain.checkReq = null; }
   showMove(res.move, res.state, res.sub, res.detail);
   cue(res.move, res.state, res.detail); sendMotors(res.move);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
@@ -402,7 +403,14 @@ async function startArMode(hand = false) {
   setButtons(true); $("#status").textContent = "Wczytuję detekcję…";
   try {
     arDet = await loadModel(settings.det);
-    if (settings.arDepthModel) { $("#status").textContent = "Wczytuję model głębi…"; arDepth = await loadModel(settings.depth); }
+    const wantCheck = settings.pathCheck && !hand;
+    if (settings.arDepthModel || wantCheck) { $("#status").textContent = "Wczytuję model głębi…"; arDepth = await loadModel(settings.depth); }
+    segModel = null;
+    if (wantCheck) {
+      $("#status").textContent = "Wczytuję segmentację podłogi…";
+      try { segModel = await loadSegModel(); } catch (e) { log("seg-error", { err: String(e.message || e).slice(0, 200) }); say("Nie udało się wczytać segmentacji – sprawdzam drogę samą głębią."); }
+    }
+    brain.cfg.pathCheck = wantCheck && !!(segModel || arDepth);
   } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
   grabN = 0; modelScale = 1; depthModelN = 0; frameErrs = new Set();
   map = loadMap();
@@ -426,6 +434,65 @@ async function startArMode(hand = false) {
   } else say(loaded ? (map.hand ? "Wczytałem mapę z ręki. Startuję z bazy, ustaw mnie tak jak na początku mapowania." : "Wczytałem mapę. Startuję z bazy.") : "Zaczynam nową mapę. Tu jest baza.");
   if (!ar.hasDepth) say("Uwaga: nie mam głębi z ARCore, więc nie widzę przeszkód.");
   if (settings.useMind) ensureMind();
+}
+/* ---------- sprawdzanie drogi przed krokiem: segmentacja podłogi (SegFormer-B0) + głębia YOLO ---------- */
+let segModel = null, pendingCheck = null, checkBusy = false;
+async function loadSegModel() {
+  const TJS = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2");
+  const id = "Xenova/segformer-b0-finetuned-ade-512-512"; let model = null, err = null;
+  for (const dtype of ["fp16", "fp32"]) { try { model = await TJS.AutoModelForSemanticSegmentation.from_pretrained(id, { device: "webgpu", dtype }); break; } catch (e) { err = e; } }
+  if (!model) throw err;
+  const lab = model.config.id2label || {}, idOf = (n) => Number(Object.keys(lab).find((k) => lab[k] === n));
+  return { TJS, model, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
+}
+// ImageData -> siatka klas (rozmiar zaokrąglony do wielokrotności 32, normalizacja ImageNet)
+async function segment(img) {
+  const W = Math.max(32, Math.round(img.width / 32) * 32), H = Math.max(32, Math.round(img.height / 32) * 32), N = W * H;
+  const px = img.data, data = new Float32Array(3 * N), mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let y = 0; y < H; y++) { const sy = Math.min(img.height - 1, Math.floor((y * img.height) / H));
+    for (let x = 0; x < W; x++) { const sx = Math.min(img.width - 1, Math.floor((x * img.width) / W)), o = (sy * img.width + sx) * 4, i = y * W + x;
+      for (let k = 0; k < 3; k++) data[k * N + i] = (px[o + k] / 255 - mean[k]) / std[k]; } }
+  const out = await segModel.model({ pixel_values: new segModel.TJS.Tensor("float32", data, [1, 3, H, W]) });
+  const [, C, lh, lw] = out.logits.dims, L = out.logits.data, M = lh * lw, cls = new Uint8Array(M);
+  for (let i = 0; i < M; i++) { let b = 0, bv = -1e9; for (let k = 0; k < C; k++) { const v = L[k * M + i]; if (v > bv) { bv = v; b = k; } } cls[i] = b; }
+  return { cls, lw, lh };
+}
+function drawCheck(sg, r) {
+  const c = $("#thumb"); c.width = sg.lw; c.height = sg.lh; const ctx = c.getContext("2d"), im = ctx.createImageData(sg.lw, sg.lh);
+  for (let i = 0; i < sg.cls.length; i++) im.data.set(segModel.floorIds.has(sg.cls[i]) ? [61, 220, 132, 255] : [120, 120, 120, 255], i * 4);
+  ctx.putImageData(im, 0, 0); ctx.fillStyle = r.free < 0.35 ? "#ff5c5c" : "#fff"; ctx.font = "bold 9px sans-serif"; ctx.fillText(`${r.free.toFixed(1)} m`, 2, 10);
+}
+function startPathCheck(f, req) {
+  checkBusy = true; const t0 = performance.now();
+  const imgS = segModel ? f.grabImage(Number(settings.segSize) || 256) : null, imgD = arDepth ? f.grabImage(384) : null;
+  const snap = f.viewSnapshot(), cols = 20, rows = 15, samples = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const u = (c + 0.5) / cols, v = (r + 0.5) / rows; samples.push([u, v, f.depthAt(u, v)]); }
+  const floorY = floorState.floorY != null ? floorState.floorY : snap.m[13] - settings.camHeightCm / 100;
+  (async () => {
+    let depthAt = null, scale = null;
+    if (imgD) {
+      const d = await arDepth.predict(imgD, { colormap: "gray", depthViz: "metric" });
+      if (d.depth_range && d.depth.length === d.width * d.height * 4) {
+        const sc = depthScale(samples, d.depth, d.width, d.height, d.depth_range);
+        if (sc && sc > 0.2 && sc < 3) modelScale = modelScale * 0.7 + sc * 0.3;   // skala z tej klatki (ARCore widzi dalsze rzeczy)
+        scale = sc && sc > 0.2 && sc < 3 ? sc : modelScale;
+        const [lo, hi] = d.depth_range, k = (hi - lo) / 255, w = d.width, h = d.height, g = d.depth;
+        depthAt = (u, v) => (lo + g[(Math.min(h - 1, Math.floor(v * h)) * w + Math.min(w - 1, Math.floor(u * w))) * 4] * k) * scale;
+      }
+    }
+    if (!depthAt) depthAt = (u, v) => samples[Math.min(rows - 1, Math.floor(v * rows)) * cols + Math.min(cols - 1, Math.floor(u * cols))][2];   // zapas: głębia ARCore
+    const sg = segModel ? await segment(imgS) : null;
+    const floorIds = segModel ? segModel.floorIds : new Set();
+    const r = sg ? freeAhead(sg.cls, sg.lw, sg.lh, snap, floorY, { floorIds, depthAt, robotH: settings.robotHeightCm / 100 })
+                 : { free: 2.5, why: null };
+    if (!sg) { // bez segmentacji: tylko głębia w pasie robota (bez ignorowania podłogi – słabsze)
+      const cls = new Uint8Array(rows * cols).fill(255);
+      Object.assign(r, freeAhead(cls, cols, rows, snap, floorY, { floorIds: new Set(), depthAt, robotH: settings.robotHeightCm / 100, minH: 0.08 }));
+    }
+    brain.setPathCheck({ id: req.id, free: r.free, why: r.why });
+    if (sg) drawCheck(sg, r);
+    log("path-check", { free: +r.free.toFixed(2), why: r.why, nSeg: r.nSeg, nDepth: r.nDepth, scale: scale && +scale.toFixed(2), ms: Math.round(performance.now() - t0) });
+  })().catch((e) => { log("path-check-error", { err: e.message }); brain.setPathCheck({ id: req.id, free: 0.6, why: "error" }); }).finally(() => { checkBusy = false; });
 }
 function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
 let frameErrs = new Set();
@@ -485,10 +552,11 @@ function onArFrameInner(f) {
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
   // ramki ludzi i kota (z zapasem) – tych miejsc nie wpisujemy na mapę jako przeszkód
   const boxesNorm = () => lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
-  if (!detBusy && !mind.busy) {
+  if (pendingCheck && !checkBusy && !detBusy) { const req = pendingCheck; pendingCheck = null; startPathCheck(f, req); }
+  if (!detBusy && !checkBusy && !mind.busy) {
     const grabAt = performance.now();   // opóźnienie liczone od zrobienia klatki (z kopiowaniem obrazu)
     // co 3. klatka także model głębi; wtedy klatka 384 px (jakość głębi), inaczej 320 px (tyle i tak bierze YOLO)
-    const withDepth = !!arDepth && (grabN + 1) % 3 === 0;
+    const withDepth = !!arDepth && settings.arDepthModel && (grabN + 1) % 3 === 0;
     const img = f.grabImage(withDepth ? 384 : 320);
     if (img) {
       lastImage = img; detBusy = true; grabN++;
@@ -617,7 +685,9 @@ async function cleanup() {
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   for (let i = 0; i < 50 && detBusy; i++) await sleep(50);     // poczekaj na trwającą detekcję w AR
+  for (let i = 0; i < 50 && checkBusy; i++) await sleep(50);
   try { det && det.free(); depth && depth.free(); arDet && arDet.free(); arDepth && arDepth.free(); } catch {} det = depth = arDet = arDepth = null;
+  try { segModel && segModel.model.dispose(); } catch {} segModel = null; pendingCheck = null; brain.cfg.pathCheck = false;
   brain.command("stop", performance.now(), sensors.yaw); showMove("stop", "idle", null); sendMotors("stop");
   setButtons(false); $("#status").textContent = "zatrzymany"; log("stop", {});
 }
