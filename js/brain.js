@@ -127,7 +127,7 @@ export class Brain {
   reset(state, now, yaw) {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
-    this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null;
+    this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null;
     this.legs = 0; this.mindDir = 0; this.final = null;
   }
 
@@ -163,9 +163,10 @@ export class Brain {
   /* inp: { dets, scan, yaw (° CCW), pose? {x, z, heading (rad, + w prawo)} } */
   update(inp, now) {
     let need = null;
+    this.detail = null;
     const out = (move, say = null, done = false) => {
       if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
-      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path };
+      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null };
     };
     this._need = (n) => (need = n);
     const cfg = this.cfg, scan = inp.scan, yaw = inp.yaw || 0;
@@ -319,7 +320,7 @@ export class Brain {
       else {
         const stop = this.pickStop(inp.pose);
         if (!stop) return out("stop", this.state === "chase" ? "Sprawdziłem wszystko. Kot dobrze się schował." : "Sprawdziłem całe mieszkanie i nie mogę cię znaleźć.", true);
-        this.goal = stop; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.sub = "travel";
+        this.goal = stop; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.sub = "travel";
         if (stop.name) return out("stop", `Sprawdzę: ${stop.name}.`);
       }
     }
@@ -355,7 +356,7 @@ export class Brain {
       if (Math.abs(yaw - this.yawStart) < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
       if (tour) {
         const spot = this.pickHideSpot(inp.pose);
-        if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.sub = "travel";
+        if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.sub = "travel";
           return out("stop", spot.name ? `Uciekam: ${spot.name}!` : "Uciekam!"); }
       }
       this.sub = "wander"; this.phaseT = now; this.legs = 0;
@@ -418,33 +419,51 @@ export class Brain {
     return { move, err, dist };
   }
 
-  /* ---------- jazda do punktu po trasie z mapy ---------- */
+  /* ---------- jazda do punktu po trasie z mapy: odcinkami ----------
+     obróć się w miejscu w stronę następnego punktu trasy -> jedź prosto (do ~1,2 m) -> krótki postój -> sprawdź trasę.
+     W trakcie odcinka decyzja się nie zmienia (bez „szarpania”); przerywa go tylko przeszkoda albo duży zjazd z kursu. */
   navTo(goal, ctx) {
     const { now, inp } = ctx, pose = inp.pose;
     const dist = Math.hypot(goal.x - pose.x, goal.z - pose.z);
-    if (dist < 0.35) return "arrived";
-    if (now - this.planT > 1500) {
-      this.planT = now;
-      const p = this.map.plan(pose, goal);
-      if (p) { this.path = p.slice(1); this.noPath = 0; } else if (++this.noPath >= 5) return "noPath";
-    }
-    // brak postępu przez 20 s = utknął
+    if (dist < 0.35) { this.seg = null; return "arrived"; }
+    // brak postępu przez 25 s = utknął
     if (!this.progress || dist < this.progress.best - 0.2) this.progress = { best: dist, t: now };
-    else if (now - this.progress.t > 20000) return "noPath";
-    while (this.path && this.path.length > 1 && Math.hypot(this.path[0].x - pose.x, this.path[0].z - pose.z) < 0.35) this.path.shift();
-    const tgt = this.path && this.path.length ? this.path[0] : goal;
-    const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - pose.heading);
-    if (Math.abs(err) > 0.6) return err > 0 ? "turnRight" : "turnLeft";
-    if (ctx.blocked) {
-      // trasa prowadzi prosto w przeszkodę, której nie ma na mapie: wpisz ją mocno i od razu szukaj objazdu
-      // (inaczej robot kręcił się w miejscu przed ścianą, a trasa wciąż prowadziła przez nią)
-      const f = inp.scan && inp.scan.front > 0 ? Math.min(inp.scan.front, 1) : 0.35, h = pose.heading;
-      const sx = Math.sin(h), sz = -Math.cos(h), px = Math.cos(h), pz = Math.sin(h);
-      for (let o = -0.2; o <= 0.2001; o += 0.05) for (const extra of [0, 0.05]) this.map.addObstacle(pose.x + sx * (f + extra) + px * o, pose.z + sz * (f + extra) + pz * o, 60);
-      this.planT = Math.min(this.planT, now - 1100); this.blockedN = (this.blockedN || 0) + 1;   // nowa trasa za ≤0,4 s
-      return ctx.freerTurn();
+    else if (now - this.progress.t > 25000) return "noPath";
+    const seg = this.seg;
+    if (seg && seg.phase === "pause") { if (now - seg.t < 500) return "stop"; this.seg = null; }
+    if (!this.seg) {
+      // nowy odcinek: trasa liczona tylko tutaj
+      const p = this.map.plan(pose, goal);
+      if (!p) { if (++this.noPath >= 4) return "noPath"; this.seg = { phase: "pause", t: now }; return "stop"; }
+      this.noPath = 0; this.path = p.slice(1);
+      while (this.path.length > 1 && Math.hypot(this.path[0].x - pose.x, this.path[0].z - pose.z) < 0.3) this.path.shift();
+      const tgt = this.path.length ? this.path[0] : goal;
+      const d = Math.hypot(tgt.x - pose.x, tgt.z - pose.z);
+      this.seg = { phase: "turn", tgt, len: Math.min(d, 1.2), t: now, start: null, stamped: false };
     }
-    if (Math.abs(err) > 0.2) return err > 0 ? "forwardRight" : "forwardLeft";
-    return ctx.slowZone || dist < 0.8 ? "slow" : "forward";
+    const s = this.seg, tg = s.tgt;
+    const errTo = () => wrap(Math.atan2(tg.x - pose.x, -(tg.z - pose.z)) - pose.heading);
+    if (s.phase === "turn") {
+      const err = errTo();
+      if (Math.abs(err) < 0.12) { s.phase = "drive"; s.start = { x: pose.x, z: pose.z }; }
+      else { this.detail = `${Math.round(Math.abs(err) * 57.3)}°`; return err > 0 ? "turnRight" : "turnLeft"; }
+    }
+    // jazda prosto
+    const went = Math.hypot(pose.x - s.start.x, pose.z - s.start.z), left = s.len - went, err = errTo();
+    if (ctx.blocked) {
+      // przeszkoda, której nie ma na mapie: zapamiętaj ją (raz, tymczasowo) i policz nową trasę
+      if (!s.stamped) {
+        s.stamped = true; this.blockedN = (this.blockedN || 0) + 1;
+        const f = inp.scan && inp.scan.front > 0 ? Math.min(inp.scan.front, 1) : 0.35, h = pose.heading;
+        const sx = Math.sin(h), sz = -Math.cos(h), px = Math.cos(h), pz = Math.sin(h);
+        const put = this.map.addTmpObstacle ? (x, z) => this.map.addTmpObstacle(x, z, 80) : (x, z) => this.map.addObstacle(x, z, 60);
+        for (let o = -0.2; o <= 0.2001; o += 0.05) for (const extra of [0, 0.05]) put(pose.x + sx * (f + extra) + px * o, pose.z + sz * (f + extra) + pz * o);
+      }
+      this.seg = { phase: "pause", t: now }; return "stop";
+    }
+    if (left <= 0.05 || (went > 0.25 && Math.abs(err) > 0.5)) { this.seg = { phase: "pause", t: now }; return "stop"; }
+    this.detail = `${Math.max(0, left).toFixed(1).replace(".", ",")} m`;
+    if (Math.abs(err) > 0.25) return err > 0 ? "forwardRight" : "forwardLeft";   // tylko wyraźny zjazd z kursu
+    return ctx.slowZone || left < 0.3 ? "slow" : "forward";
   }
 }

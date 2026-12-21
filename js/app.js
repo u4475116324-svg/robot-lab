@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.11";
-import { GridMap } from "./map.js?v=0.5.11";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.5.11";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.11";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.0";
+import { GridMap } from "./map.js?v=0.6.0";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView } from "./xr.js?v=0.6.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.11";
+const VERSION = "0.6.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -121,7 +121,7 @@ function startSensors() {
 }
 
 /* ---------- głos robota ---------- */
-let plVoice = null, lastCueAt = 0, lastCue = "";
+let plVoice = null, lastCueAt = 0, lastCue = "", lastCueMove = "";
 function loadVoice() {
   const pick = () => { plVoice = speechSynthesis.getVoices().find((v) => (v.lang || "").toLowerCase().startsWith("pl")) || null; };
   if ("speechSynthesis" in window) { pick(); try { speechSynthesis.addEventListener("voiceschanged", pick); } catch {} }
@@ -136,13 +136,16 @@ function speak(text, { priority = false } = {}) {
 }
 let lastSpokeAt = 0;
 function say(text) { if (!text) return; $("#sayLine").textContent = "🤖 " + text; log("say", { text }); if (settings.voice) speak(text, { priority: true }); }
-function cue(move, state) {
+// „90°” -> „90 stopni”, „0,8 m” -> „0,8 metra” (do podpowiedzi głosem na początku kroku)
+const sayDetail = (d) => !d ? "" : d.endsWith("°") ? ` ${parseInt(d)} stopni` : ` ${d.replace(" m", "")} metra`;
+function cue(move, state, detail) {
   const m = MOVES[move]; if (!m || !settings.cues) return;
   // w spoczynku robot milczy, a „stop” mówi tylko raz – inaczej co 4 s zagłuszał komendy (log: „echo”)
   if (state === "idle" || (move === "stop" && lastCue === m.cue)) { if (move === "stop") lastCue = m.cue; return; }
   const now = performance.now();
   if ((m.cue === lastCue && now - lastCueAt < 4000) || now - lastCueAt < 900) return;
-  lastCue = m.cue; lastCueAt = now; speak(m.cue);
+  const text = m.cue + (move !== lastCueMove ? sayDetail(detail) : "");
+  lastCue = m.cue; lastCueAt = now; lastCueMove = move; speak(text);
 }
 
 /* ---------- rozpoznawanie mowy ---------- */
@@ -247,6 +250,7 @@ async function runMind(task, { forBrain = false } = {}) {
 function currentPose() { return arRunning && lastPose ? lastPose : null; }
 function doCommand(intent, arg) {
   log("command", { intent, arg });
+  if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (handMode && !["remember", "stop", "where"].includes(intent)) return say("Teraz tylko mapuję. Powiedz na przykład: tu jest kuchnia.");
   const now = performance.now(), pose = currentPose();
   switch (intent) {
@@ -331,10 +335,10 @@ function decide(now) {
   lastRes = res;
   if (res.say) say(res.say);
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
-  showMove(res.move, res.state, res.sub);
-  cue(res.move, res.state); sendMotors(res.move);
+  showMove(res.move, res.state, res.sub, res.detail);
+  cue(res.move, res.state, res.detail); sendMotors(res.move);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
-    state: res.state, sub: res.sub, move: res.move, front: scan ? +scan.front.toFixed(2) : null,
+    state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan ? +scan.front.toFixed(2) : null,
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
@@ -387,7 +391,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false) {
   if (running || arRunning) return;
@@ -475,7 +479,7 @@ function onArFrameInner(f) {
   const rawSample = f.sampleDepth;
   f = { ...f, pose, sampleDepth: (c, r, sk) => fix.pts3(rawSample(c, r, sk)), rawPose: raw };
   lastPose = pose; sensors.yaw = (-pose.heading * 180) / Math.PI;
-  if (mapOk) map.addTrail(pose.x, pose.z);   // ślad przejazdu: miejsce pod robotem jest na pewno wolne
+  if (mapOk && !(map.hand && !handMode)) map.addTrail(pose.x, pose.z);   // ślad przejazdu: miejsce pod robotem jest na pewno wolne
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
   // ramki ludzi i kota (z zapasem) – tych miejsc nie wpisujemy na mapę jako przeszkód
   const boxesNorm = () => lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
@@ -560,16 +564,21 @@ function onArFrameInner(f) {
   if (glitch) { showMove("stop", brain.state, "zgubiony"); sendMotors("stop"); }
   else if (!handMode) decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
+  if (now - lastTmpDecay > 1000) { lastTmpDecay = now; map.decayTmp(0.95); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
 // Punkty 3D -> mapa: podłoga i wszystko między kamerą a tym, co widać, jest wolne; bliskie przeszkody – zajęte.
 function mapUpdate(pts, cam, fromAR) {
   if (!pts || !pts.length || !map) return;
   const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: (handMode ? 100 : settings.camHeightCm) / 100, cam });
-  // robot jeździ po mapie zrobionej z ręki: tylko ją uzupełnia (słabo), żeby niski, gorszy widok nie zamazał ścian
-  const keep = map.hand && !handMode, wf = keep ? 1 : 6, wo = keep ? 4 : fromAR ? 12 : 8;
-  for (let i = 0; i < floor.length; i += 2) { map.addFree(floor[i], floor[i + 1], wf); if (!keep) map.carve(cam.x, cam.z, floor[i], floor[i + 1], 2); }
-  for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1], wo); if (!keep && i % 4 === 0) map.carve(cam.x, cam.z, near[i], near[i + 1], 2); }
+  // robot jeździ po mapie zrobionej z ręki: mapy NIE zmienia; to, co widzi z dołu, trafia do warstwy tymczasowej
+  if (map.hand && !handMode) {
+    for (let i = 0; i < floor.length; i += 2) map.addTmpFree(floor[i], floor[i + 1], 10);
+    for (let i = 0; i < near.length; i += 2) map.addTmpObstacle(near[i], near[i + 1], 15);
+    return;
+  }
+  for (let i = 0; i < floor.length; i += 2) { map.addFree(floor[i], floor[i + 1], 6); map.carve(cam.x, cam.z, floor[i], floor[i + 1], 2); }
+  for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1], fromAR ? 12 : 8); if (i % 4 === 0) map.carve(cam.x, cam.z, near[i], near[i + 1], 2); }
 }
 
 function onArEnd() {
@@ -607,11 +616,12 @@ function setButtons(busy) { $("#btnStart").disabled = busy; $("#btnStartAr").dis
 
 /* ---------- wyświetlanie ---------- */
 let shownMove = null;
-function showMove(move, state, sub) {
+let shownDetail = null;
+function showMove(move, state, sub, detail) {
   const m = MOVES[move] || MOVES.stop;
-  if (move !== shownMove) {
-    $("#arrow").textContent = m.arrow; $("#moveLabel").textContent = m.label;
-    $("#moveBox").className = "move " + (move === "stop" ? "stop" : move.startsWith("turn") ? "turn" : "go"); shownMove = move;
+  if (move !== shownMove || detail !== shownDetail) {
+    $("#arrow").textContent = m.arrow; $("#moveLabel").textContent = m.label + (detail ? ` · ${detail}` : "");
+    $("#moveBox").className = "move " + (move === "stop" ? "stop" : move.startsWith("turn") ? "turn" : "go"); shownMove = move; shownDetail = detail;
   }
   $("#stateLine").textContent = (STATE_NAMES[state] || state) + (sub ? ` · ${sub}` : "");
 }

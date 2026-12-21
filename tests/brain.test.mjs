@@ -329,10 +329,11 @@ t("ściana, której nie ma na mapie: robot ją zapamiętuje i objeżdża przez p
     if (sz < -0.3 && p.z > wallZ) { const d = (p.z - wallZ) / -sz, hx = p.x + sx * d; if (inWall(hx) && d < 3) return { front: d, leftFree: 2, rightFree: 2, freestAngle: 0.8 }; }
     return free;
   };
+  map.hand = true; const occBefore = map.occ.slice();
   b.goto(map.findPlace("kuchnia"), 0, 0);
-  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [];
+  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [], moves = [];
   for (let i = 0; i < 1500 && b.state === "goto"; i++) {
-    t += 200; const r = b.update({ dets: [], scan: scanFn(pose), pose: { ...pose } }, t); if (r.say) says.push(r.say);
+    t += 200; const r = b.update({ dets: [], scan: scanFn(pose), pose: { ...pose } }, t); if (r.say) says.push(r.say); moves.push(r.move);
     const m = r.move, sp = { forward: 0.06, slow: 0.04, forwardLeft: 0.04, forwardRight: 0.04 }[m] || 0;
     if (/Left/.test(m)) pose.heading -= m === "turnLeft" ? 0.2 : 0.06;
     if (/Right/.test(m)) pose.heading += m === "turnRight" ? 0.2 : 0.06;
@@ -340,6 +341,11 @@ t("ściana, której nie ma na mapie: robot ją zapamiętuje i objeżdża przez p
     if (!(inWall(nx) && ((pose.z > wallZ) !== (nz > wallZ)))) { pose.x = nx; pose.z = nz; }   // przez ścianę nie przejedzie
   }
   assert.ok(says.some((s) => /Jestem/.test(s)), "dojechał: " + says.join(" | ") + " poz " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+  assert.ok(b.blockedN <= 4, "przeszkoda zapamiętana kilka razy, nie w każdej klatce: " + b.blockedN);
+  assert.ok(map.occ.every((v, i) => v === occBefore[i]), "mapa z ręki nietknięta (przeszkoda tylko w warstwie tymczasowej)");
+  // jazda odcinkami: nie ma naprzemiennego „lewo-prawo” (zmiana ruchu w przeciwną stronę zaraz po sobie)
+  let flips = 0; for (let i = 2; i < moves.length; i++) if (/Left/.test(moves[i]) && /Right/.test(moves[i - 1]) || /Right/.test(moves[i]) && /Left/.test(moves[i - 1])) flips++;
+  assert.ok(flips <= 2, "szarpanie lewo-prawo: " + flips);
 });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

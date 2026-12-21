@@ -6,6 +6,7 @@ export class GridMap {
     this.n = Math.round(size / res);
     this.origin = -size / 2;
     this.occ = new Int8Array(this.n * this.n);   // <0 wolne, >0 przeszkoda, 0 nieznane
+    this.tmp = new Int8Array(this.n * this.n);   // tymczasowe przeszkody z jazdy robota (nie zapisywane, wygasają)
     this.places = {};                              // nazwa -> {x, z}
     this.hand = false;                             // mapa zrobiona z ręki (dokładniejsza) – robot ją tylko uzupełnia
     this.trail = [];                               // ślad przejazdu robota (co ~15 cm) – na pewno przejezdne
@@ -73,6 +74,11 @@ export class GridMap {
     return { ...best, second, score0, n, known };
   }
 
+  // warstwa tymczasowa: to, co robot widzi z dołu podczas jazdy po mapie z ręki – pomaga omijać, ale nie psuje mapy
+  addTmpObstacle(x, z, w = 15) { const c = this.cell(x, z); if (c >= 0) this.tmp[c] = Math.min(100, this.tmp[c] + w); }
+  addTmpFree(x, z, w = 10) { const c = this.cell(x, z); if (c >= 0 && this.tmp[c] > 0) this.tmp[c] = Math.max(0, this.tmp[c] - w); }
+  decayTmp(k = 0.85) { const t = this.tmp; for (let i = 0; i < t.length; i++) if (t[i]) t[i] = Math.trunc(t[i] * k); }
+  clearTmp() { this.tmp.fill(0); }
   addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
   addFree(x, z, w = 6) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.max(-100, this.occ[c] - w); }
   // swobodne miejsce wzdłuż promienia od robota do punktu (bez samego punktu)
@@ -91,7 +97,8 @@ export class GridMap {
     const N = Math.floor(this.n / coarse), R = this.res * coarse;
     const blocked = new Uint8Array(N * N), unknown = new Uint8Array(N * N);
     for (let j = 0; j < this.n; j++) for (let i = 0; i < this.n; i++) {
-      const v = this.occ[j * this.n + i], ci = Math.floor(i / coarse), cj = Math.floor(j / coarse);
+      // świeża przeszkoda z jazdy (warstwa tymczasowa) wygrywa z mapą – np. przestawione krzesło na „wolnej” podłodze
+      const t = this.tmp[j * this.n + i], v = t > 40 ? 100 : this.occ[j * this.n + i], ci = Math.floor(i / coarse), cj = Math.floor(j / coarse);
       if (ci >= N || cj >= N) continue;
       const k = cj * N + ci;
       if (v > occThr) blocked[k] = 1;
@@ -216,8 +223,8 @@ export class GridMap {
     const j0 = Math.max(0, Math.floor((cz - span / 2 - this.origin) / this.res)), j1 = Math.min(this.n - 1, Math.ceil((cz + span / 2 - this.origin) / this.res));
     const px = Math.max(1, this.res * s);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const v = this.occ[j * this.n + i]; if (!v) continue;
-      ctx.fillStyle = v > 30 ? "#e6e9ee" : v > 0 ? "#555" : "#1b3a2a";
+      const v = this.occ[j * this.n + i], t = this.tmp[j * this.n + i]; if (!v && !t) continue;
+      ctx.fillStyle = t > 30 ? "#ff9f1c" : v > 30 ? "#e6e9ee" : v > 0 ? "#555" : "#1b3a2a";
       ctx.fillRect(X(this.origin + i * this.res), Y(this.origin + j * this.res), px + 0.5, px + 0.5);
     }
     if (path && path.length) {
