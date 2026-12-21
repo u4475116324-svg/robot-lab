@@ -83,13 +83,15 @@ export class ARSession {
         return new ImageData(new Uint8ClampedArray(this.pixels), this.ow, this.oh);
       };
       // Głębia ARCore -> punkty 3D w świecie [x, y, z, ...] z siatki cols x rows
-      api.sampleDepth = (cols = 40, rows = 30) => {
+      // skip(u, v): pomija próbki (np. w ramkach ludzi i kotów – to ruchome przeszkody, nie ściany)
+      api.sampleDepth = (cols = 40, rows = 30, skip = null) => {
         if (!this.hasDepth) return null;
         let di; try { di = frame.getDepthInformation(view); } catch { return null; }
         if (!di) return null;
         const out = new Float32Array(cols * rows * 3); let k = 0;
         for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
           const u = (c + 0.5) / cols, v = (r + 0.5) / rows;
+          if (skip && skip(u, v)) continue;
           let d; try { d = di.getDepthInMeters(u, v); } catch { d = 0; }
           if (!(d > 0.1 && d < 8)) continue;
           const xn = 2 * u - 1, yn = 1 - 2 * v;
@@ -109,18 +111,22 @@ export class ARSession {
 }
 
 // Podział punktów głębi na podłogę i przeszkody; szacuje wysokość podłogi (histogram).
-export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.6 } = {}) {
+export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.5, cam = null, maxDist = 2.5 } = {}) {
   // histogram wysokości poniżej kamery, koszyki 2 cm
   const bins = new Uint16Array(40);
   for (let i = 1; i < pts.length; i += 3) { const dy = camY - pts[i]; if (dy > 0.02 && dy < 0.8) bins[Math.min(39, Math.floor(dy / 0.02))]++; }
   let best = -1, bestN = 0; for (let b = 0; b < 40; b++) if (bins[b] > bestN) { bestN = bins[b]; best = b; }
-  const measured = best >= 0 && bestN > 15 ? camY - (best + 0.5) * 0.02 : camY - camHeight;
-  state.floorY = state.floorY == null ? measured : state.floorY * 0.9 + measured * 0.1;
-  const floor = [], obst = [];
+  const strong = best >= 0 && bestN > 25, measured = best >= 0 && bestN > 15 ? camY - (best + 0.5) * 0.02 : camY - camHeight;
+  // wyraźna podłoga w kadrze -> szybkie dopasowanie (telefon zmienia wysokość), słaba -> powoli
+  const a = strong ? 0.5 : 0.1;
+  state.floorY = state.floorY == null ? measured : state.floorY * (1 - a) + measured * a;
+  const floor = [], obst = [], near = [];
   for (let i = 0; i < pts.length; i += 3) {
     const h = pts[i + 1] - state.floorY;
-    if (Math.abs(h) < 0.04) floor.push(pts[i], pts[i + 2]);
-    else if (h > 0.05 && h < maxH) obst.push(pts[i], pts[i + 2]);
+    const far = cam ? Math.hypot(pts[i] - cam.x, pts[i + 2] - cam.z) > maxDist : false;
+    if (Math.abs(h) < 0.04) { if (!far) floor.push(pts[i], pts[i + 2]); }
+    else if (h > 0.06 && h < maxH) { obst.push(pts[i], pts[i + 2]); if (!far) near.push(pts[i], pts[i + 2]); }
   }
-  return { floor, obst, floorY: state.floorY };
+  // obst – wszystkie przeszkody (do skanu), near – tylko bliskie i pewniejsze (do mapy)
+  return { floor, obst, near, floorY: state.floorY };
 }

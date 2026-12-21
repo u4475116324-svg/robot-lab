@@ -14,7 +14,7 @@ t("wynik dla mózgu", () => {
 });
 t("krótkie polskie zdania", () => {
   assert.equal(sayPolish("describe", { room: "bedroom", people: 1, cat: false, objects: ["bed", "pillow", "spaceship"] }), "Chyba jestem w sypialni. Widzę jedną osobę. Widzę też łóżko i poduszkę.");
-  assert.equal(sayPolish("find_cat", { visible: true, direction: "left" }), "Chyba widzę kota po lewej!");
+  assert.equal(sayPolish("find_cat", { visible: true, direction: "left" }), "Coś widzę po lewej. Sprawdzę!");
   assert.equal(sayPolish("find_person", { visible: false, open_way: "right" }), "Nie widzę nikogo. Pojadę w prawo.");
   assert.equal(sayPolish("hide", { hiding_spot: true, direction: "center", what: "bed" }), "Tam przede mną jest dobra kryjówka!");
 });

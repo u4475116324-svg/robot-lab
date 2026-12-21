@@ -7,7 +7,8 @@ export class GridMap {
     this.origin = -size / 2;
     this.occ = new Int8Array(this.n * this.n);   // <0 wolne, >0 przeszkoda, 0 nieznane
     this.places = {};                              // nazwa -> {x, z}
-    this.version = 1;
+    this.trail = [];                               // ślad przejazdu robota (co ~15 cm) – na pewno przejezdne
+    this.version = 2;
   }
 
   cell(x, z) {
@@ -16,7 +17,20 @@ export class GridMap {
   }
   center(c) { return { x: this.origin + ((c % this.n) + 0.5) * this.res, z: this.origin + (Math.floor(c / this.n) + 0.5) * this.res }; }
 
-  addObstacle(x, z, w = 25) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
+  // ślad robota: tam, gdzie stał robot, na pewno nie ma przeszkody
+  addTrail(x, z) {
+    const last = this.trail[this.trail.length - 1];
+    if (last && Math.hypot(last.x - x, last.z - z) < 0.15) return;
+    this.trail.push({ x: +x.toFixed(3), z: +z.toFixed(3) });
+    if (this.trail.length > 20000) this.trail.splice(0, 2000);
+    const r = 0.15;
+    for (let dz = -r; dz <= r; dz += this.res) for (let dx = -r; dx <= r; dx += this.res) {
+      if (dx * dx + dz * dz > r * r) continue;
+      const c = this.cell(x + dx, z + dz); if (c >= 0) this.occ[c] = Math.min(this.occ[c], -60);
+    }
+  }
+
+  addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
   addFree(x, z, w = 6) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.max(-100, this.occ[c] - w); }
   // swobodne miejsce wzdłuż promienia od robota do punktu (bez samego punktu)
   carve(x0, z0, x1, z1, w = 3) {
@@ -25,14 +39,19 @@ export class GridMap {
   }
 
   /* ----- trasa: A* na zgrubnej siatce (co 10 cm), przeszkody poszerzone o promień robota ----- */
-  plan(start, goal, { robotRadius = 0.15, coarse = 2 } = {}) {
+  // Trasa; jeśli się nie da, druga próba z mniejszym marginesem i wyższym progiem przeszkody.
+  plan(start, goal, opts = {}) {
+    return this.planOnce(start, goal, opts) || this.planOnce(start, goal, { robotRadius: 0.08, occThr: 70, ...opts, second: true });
+  }
+
+  planOnce(start, goal, { robotRadius = 0.15, coarse = 2, occThr = 40 } = {}) {
     const N = Math.floor(this.n / coarse), R = this.res * coarse;
     const blocked = new Uint8Array(N * N), unknown = new Uint8Array(N * N);
     for (let j = 0; j < this.n; j++) for (let i = 0; i < this.n; i++) {
       const v = this.occ[j * this.n + i], ci = Math.floor(i / coarse), cj = Math.floor(j / coarse);
       if (ci >= N || cj >= N) continue;
       const k = cj * N + ci;
-      if (v > 30) blocked[k] = 1;
+      if (v > occThr) blocked[k] = 1;
       if (v === 0) unknown[k] = (unknown[k] || 0) + 1;
     }
     // poszerzenie przeszkód
@@ -44,12 +63,21 @@ export class GridMap {
         const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < N && b < N) inflated[b * N + a] = 1;
       }
     }
+    // ślad przejazdu zawsze przejezdny (nawet jeśli szum głębi narysował tam „ścianę”)
+    const onTrail = new Uint8Array(N * N);
+    const tr = Math.ceil(0.12 / R);
+    for (const t of this.trail) {
+      const i = Math.floor((t.x - this.origin) / R), j = Math.floor((t.z - this.origin) / R);
+      for (let dj = -tr; dj <= tr; dj++) for (let di = -tr; di <= tr; di++) {
+        const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < N && b < N) { onTrail[b * N + a] = 1; inflated[b * N + a] = 0; }
+      }
+    }
     const toC = (p) => { const i = Math.floor((p.x - this.origin) / R), j = Math.floor((p.z - this.origin) / R); return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i; };
     const s = toC(start), g = toC(goal);
     if (s < 0 || g < 0) return null;
     inflated[s] = 0; inflated[g] = 0;                 // start i cel zawsze dostępne
     const full = coarse * coarse;
-    const cost = (k) => (unknown[k] >= full ? 2.5 : 1);  // nieznane – można, ale drożej
+    const cost = (k) => (onTrail[k] ? 0.8 : unknown[k] >= full ? 2.5 : 1);  // ślad tani, nieznane droższe
     const gx = g % N, gy = Math.floor(g / N);
     const h = (k) => Math.hypot((k % N) - gx, Math.floor(k / N) - gy);
     const gScore = new Float32Array(N * N).fill(Infinity), came = new Int32Array(N * N).fill(-1), closed = new Uint8Array(N * N);
@@ -125,12 +153,12 @@ export class GridMap {
   toJSON() {
     let bin = ""; const u = new Uint8Array(this.occ.buffer);
     for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
-    return { version: this.version, size: this.size, res: this.res, places: this.places, occ: btoa(bin) };
+    return { version: this.version, size: this.size, res: this.res, places: this.places, trail: this.trail, occ: btoa(bin) };
   }
   static fromJSON(o) {
     const m = new GridMap(o.size, o.res);
     const bin = atob(o.occ); for (let i = 0; i < bin.length && i < m.occ.length; i++) m.occ[i] = (bin.charCodeAt(i) << 24) >> 24;
-    m.places = o.places || {}; return m;
+    m.places = o.places || {}; m.trail = o.trail || []; return m;
   }
 
   /* ----- rysowanie (widok z góry wokół robota) ----- */

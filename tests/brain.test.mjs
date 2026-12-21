@@ -265,5 +265,25 @@ t("trzyma się tego samego celu (numer śledzenia)", () => {
   const r = b.update({ dets: [{ cls: CLS.person, id: 7, cx: 0.5, h: 0.3 }, { cls: CLS.person, id: 9, cx: -0.6, h: 0.5 }], scan: free }, 200);
   assert.equal(r.move, "turnRight", "nadal skręca do osoby nr 7, choć nr 9 jest większa");
 });
+
+t("fałszywa „ściana” w poprzek przejechanej drogi nie blokuje trasy (ślad)", () => {
+  const m = roomMap();
+  for (let x = -9.9; x <= 9.9; x += 0.025) if (Math.abs(x) > 1.5) for (let k = 0; k < 4; k++) m.addObstacle(x, -3, 40);  // ściana przez całe mieszkanie
+  for (let x = 0.5; x <= 1.3; x += 0.025) for (let k = 0; k < 6; k++) m.addObstacle(x, -3, 40);   // szum zamyka drzwi
+  assert.equal(m.planOnce({ x: -1, z: 0 }, { x: -1, z: -5 }), null, "bez śladu – brak trasy (jak w logu)");
+  for (let z = 0; z >= -5; z -= 0.1) m.addTrail(z > -2.5 || z < -3.5 ? -1 : 0.9, z);              // robot tamtędy przejechał
+  for (let x = -1; x <= 0.9; x += 0.1) { m.addTrail(x, -2.5); m.addTrail(x, -3.5); }
+  assert.ok(m.plan({ x: -1, z: 0 }, { x: -1, z: -5 }), "ze śladem – trasa jest");
+});
+t("VLM mówi „kot po prawej”, YOLO kota nie widzi -> robot jedzie sprawdzić inny pokój", () => {
+  const m = roomMap(); m.setPlace("salon", 0, 0); m.setPlace("sypialnia", -0.5, -5);
+  const b = new Brain({ useMind: true }, m), pose = { x: 0, z: 0, heading: 0 };
+  b.command("chase", 0);
+  let asked = 0;
+  const { says } = simulate(b, pose, 2500, { mind: () => { asked++; return { visible: true, direction: "right" }; } });
+  assert.ok(says.some((x) => /Sprawdzę: sypialnia/.test(x)), "pojechał do sypialni: " + says.join(" | "));
+  assert.ok(asked <= b.visited.length + 1, `najwyżej jedno pytanie na przystanek (pytań: ${asked}, przystanków: ${b.visited.length})`);
+});
+
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

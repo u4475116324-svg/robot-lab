@@ -10,7 +10,7 @@ const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5";
+const VERSION = "0.5.1";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -389,15 +389,23 @@ function onArFrame(f) {
       }).catch((e) => log("det-error", { err: e.message })).finally(() => { detBusy = false; });
     }
   }
+  // ślad przejazdu: miejsce pod robotem jest na pewno wolne
+  map.addTrail(f.pose.x, f.pose.z);
   // głębia ARCore -> punkty -> mapa i skan
   if (now - lastDepthAt > 200) {
     lastDepthAt = now;
-    const pts = f.sampleDepth(40, 30);
-    if (pts && pts.length) {
-      const { floor, obst } = classifyPoints(pts, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100 });
-      for (let i = 0; i < floor.length; i += 2) map.addFree(floor[i], floor[i + 1]);
-      for (let i = 0; i < obst.length; i += 2) { map.addObstacle(obst[i], obst[i + 1]); if (i % 8 === 0) map.carve(f.pose.x, f.pose.z, obst[i], obst[i + 1]); }
+    // ludzie i koty to ruchome przeszkody: do skanu tak, na stałą mapę nie (inaczej nogi rysują „ściany”)
+    const boxes = lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
+    const inBox = (u, v) => boxes.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2);
+    const all = f.sampleDepth(40, 30);
+    const pts = boxes.length ? f.sampleDepth(40, 30, inBox) : all;
+    if (all && all.length) {
+      const cam = { x: f.pose.x, z: f.pose.z };
+      const { obst } = classifyPoints(all, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
+      const { floor, near } = classifyPoints(pts, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
+      for (let i = 0; i < floor.length; i += 2) map.addFree(floor[i], floor[i + 1]);
+      for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1]); if (i % 8 === 0) map.carve(f.pose.x, f.pose.z, near[i], near[i + 1]); }
     }
   }
   if (now - lastDecideAt > 150) { lastDecideAt = now; decide(now); }

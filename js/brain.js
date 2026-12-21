@@ -280,9 +280,16 @@ export class Brain {
       if (Math.abs(ctx.yaw - this.yawStart) < 35 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
       this.sub = "mindGo"; this.phaseT = now;
     }
-    if (this.sub === "mindGo") {
+    if (this.sub === "mindGo") {        // podjedź kawałek w podpowiedzianą stronę, rozejrzyj się raz, potem dalej
       if (now - this.phaseT < 2500 && !ctx.blocked) return out(ctx.slowZone ? "slow" : "forward");
-      this.sub = null; this.mindAsked = false; return out("stop");
+      this.sub = "lookAfterMind"; this.phaseT = now; this.yawStart = ctx.yaw; this.searched = 0;
+      return out("stop");
+    }
+    if (this.sub === "lookAfterMind" || this.sub === "pauseAfterMind") {
+      // krótki rozgląd ±90°; VLM nie bywa pewny (mówił „kot”, a kota nie było), więc bez potwierdzenia YOLO jedziemy dalej
+      const el = now - this.phaseT, dir = this.lastSide < 0 ? "turnLeft" : "turnRight";
+      if (Math.abs(ctx.yaw - this.yawStart) < 90 && el < 5000) return out(dir);
+      this.sub = "next";
     }
     // 3) jedź do następnego miejsca
     if (this.sub === "next") {
@@ -387,7 +394,7 @@ export class Brain {
     if (now - this.planT > 1500) {
       this.planT = now;
       const p = this.map.plan(pose, goal);
-      if (p) { this.path = p.slice(1); this.noPath = 0; } else if (++this.noPath >= 3) return "noPath";
+      if (p) { this.path = p.slice(1); this.noPath = 0; } else if (++this.noPath >= 5) return "noPath";
     }
     // brak postępu przez 20 s = utknął
     if (!this.progress || dist < this.progress.best - 0.2) this.progress = { best: dist, t: now };

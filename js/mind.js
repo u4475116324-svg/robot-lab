@@ -140,7 +140,8 @@ export function sayPolish(task, j) {
   }
   if (task === "hide") return j.hiding_spot ? `Tam ${DIRS[j.direction] || ""} jest dobra kryjówka!` : "Tu nie ma gdzie się schować.";
   const cat = task === "find_cat";
-  if (j.visible === true) return `Chyba widzę ${cat ? "kota" : "kogoś"} ${DIRS[j.direction] || ""}!`.replace(" !", "!");
+  // mały VLM potrafi „zobaczyć” kota w poduszce – mówimy ostrożnie i sprawdzamy
+  if (j.visible === true) return `Coś widzę ${DIRS[j.direction] || "przede mną"}. Sprawdzę!`;
   const GO = { left: "w lewo", right: "w prawo", center: "prosto" }, none = cat ? "Nie widzę kota." : "Nie widzę nikogo.";
   return GO[j.open_way] ? `${none} Pojadę ${GO[j.open_way]}.` : none;
 }
