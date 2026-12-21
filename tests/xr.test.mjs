@@ -98,17 +98,21 @@ t("podłoga widziana z wysokości ręki (1,2 m), stół nie myli podłogi", () =
   const nz = []; for (let i = 1; i < r.near.length; i += 2) nz.push(r.near[i]);
   assert.ok(nz.length > 5 && nz.every((z) => z < -2.1), "przeszkoda tylko kanapa (stół wyżej niż 50 cm – robot przejedzie pod nim)");
 });
-t("strażnik pozycji: zwykły spacer OK, „lot” po otwarciu drzwi wykryty i zakończony", () => {
+t("strażnik pozycji: spacer OK, „lot” wykryty i zakończony, skoki po utracie śledzenia = poprawka ARCore", () => {
   const g = new PoseGuard(); let t = 0, x = 0, ev = [];
-  const step = (dx, n, h = 0) => { for (let i = 0; i < n; i++) { t += 50; x += dx; const e = g.update({ x, z: 0, heading: h }, t); if (e) ev.push([e, t]); } };
+  const step = (dx, n, h = 0, lost = false) => { for (let i = 0; i < n; i++) { t += 50; x += dx; const e = g.update({ x, z: 0, heading: h }, t, lost); if (e) ev.push(e); } };
   step(0.06, 100);            // 1,2 m/s – szybki marsz
   assert.deepEqual(ev, [], "spacer bez alarmu");
   step(0.2, 30);              // 4 m/s przez 1,5 s – ARCore „leci”
-  assert.equal(ev[0][0], "start");
+  assert.deepEqual(ev, ["start"]);
   step(0, 10); assert.equal(ev.length, 1, "jeszcze nie spokojnie (za krótko)");
-  step(0.01, 30);             // 0,2 m/s – uspokojone
-  assert.equal(ev[1][0], "end");
-  const g2 = new PoseGuard(); g2.update({ x: 0, z: 0, heading: 0 }, 0); g2.update({ x: 0, z: 0, heading: 0 }, 50);
-  assert.equal(g2.update({ x: 0, z: 0, heading: 1.2 }, 100), "start", "nagły obrót o 70° w klatce");
+  step(0.01, 30);             // uspokojone
+  assert.deepEqual(ev, ["start", "end"]);
+  // utrata śledzenia (pozycja stoi), potem ARCore odnajduje się i skacze o 0,9 m – to poprawka, nie „lot”
+  ev = []; step(0, 20, 0, true); x += 0.9; step(0, 1); step(0.03, 20);
+  assert.deepEqual(ev, ["reloc"], JSON.stringify(ev));
+  // pojedynczy skok bez utraty śledzenia – poprawka ARCore („jump”), bez alarmu „lotu”
+  ev = []; t += 5000; x += 0.5; step(0, 1); step(0.03, 20);
+  assert.deepEqual(ev, ["jump"], JSON.stringify(ev));
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);
