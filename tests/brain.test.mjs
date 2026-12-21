@@ -285,5 +285,35 @@ t("VLM mówi „kot po prawej”, YOLO kota nie widzi -> robot jedzie sprawdzić
   assert.ok(asked <= b.visited.length + 1, `najwyżej jedno pytanie na przystanek (pytań: ${asked}, przystanków: ${b.visited.length})`);
 });
 
+
+t("cel z położeniem w pokoju: kierowanie według pozycji, płynnie między detekcjami", () => {
+  const b = new Brain({ confirmHits: 1, useMind: false }), pose = { x: 0, z: 0, heading: 0 };
+  b.command("chase", 0);
+  const cat = { x: 1.5, z: -2 };   // kot z przodu po prawej
+  // detekcja tylko co 5. krok (wolne YOLO), decyzje co krok
+  const det = (p, i) => i % 5 ? [] : [{ cls: CLS.cat, cx: 0.3, h: 0.2, w: { ...cat } }];
+  let t = 0, i = 0, r, says = [];
+  for (; i < 300 && b.state === "chase"; i++) {
+    t += 100; r = b.update({ dets: det(pose, i), scan: free, yaw: 0, pose: { ...pose } }, t);
+    if (r.say) says.push(r.say);
+    const m = r.move, sp = { forward: 0.06, slow: 0.04, forwardLeft: 0.04, forwardRight: 0.04 }[m] || 0;
+    if (/Left/.test(m)) pose.heading -= m === "turnLeft" ? 0.2 : 0.06;
+    if (/Right/.test(m)) pose.heading += m === "turnRight" ? 0.2 : 0.06;
+    pose.x += Math.sin(pose.heading) * sp; pose.z -= Math.cos(pose.heading) * sp;
+  }
+  assert.ok(says.includes("Mam cię, kocie!"), says.join(" | "));
+  assert.ok(Math.hypot(pose.x - cat.x, pose.z - cat.z) < 0.6, "dojechał do kota: " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+});
+t("cel zniknął: najpierw jedzie tam, gdzie go widział, potem szuka", () => {
+  const b = new Brain({ confirmHits: 1, useMind: false }), pose = { x: 0, z: 0, heading: 0 };
+  b.command("find", 0);
+  b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.3, w: { x: 0, z: -2 } }], scan: free, pose: { ...pose } }, 100);
+  const r1 = b.update({ dets: [], scan: free, pose: { ...pose } }, 1500);      // zgubiony po 1,4 s
+  assert.equal(r1.sub, "toLastSeen"); assert.match(r1.move, /forward|slow/);
+  const r2 = b.update({ dets: [], scan: free, pose: { x: 0, z: -1.8, heading: 0 } }, 3000);  // dojechał na miejsce
+  const r3 = b.update({ dets: [], scan: free, pose: { x: 0, z: -1.8, heading: 0 } }, 3100);
+  assert.notEqual(r3.sub, "toLastSeen", "po dojeździe – szukanie");
+});
+
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

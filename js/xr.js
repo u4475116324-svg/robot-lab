@@ -43,18 +43,21 @@ export class ARSession {
     gl.linkProgram(p);
     this.locTex = gl.getUniformLocation(p, "tex"); this.locFlip = gl.getUniformLocation(p, "flipY");
     this.vao = gl.createVertexArray();
-    this.fbo = null; this.ow = 0; this.oh = 0;
+    this.fbos = {}; this.fbo = null; this.ow = 0; this.oh = 0;
   }
   ensureFbo(cw, ch, maxSide) {
     const gl = this.gl, sc = Math.min(1, maxSide / Math.max(cw, ch));
-    const w = Math.round(cw * sc), h = Math.round(ch * sc);
-    if (w === this.ow && h === this.oh) return;
-    this.ow = w; this.oh = h; this.pixels = new Uint8ClampedArray(w * h * 4);
-    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    this.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const w = Math.round(cw * sc), h = Math.round(ch * sc), key = w + "x" + h;
+    let f = this.fbos[key];
+    if (!f) {
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      f = this.fbos[key] = { fbo, w, h, pixels: new Uint8ClampedArray(w * h * 4) };
+    }
+    this.fbo = f.fbo; this.ow = f.w; this.oh = f.h; this.pixels = f.pixels;
   }
 
   loop(t, frame) {
@@ -173,4 +176,18 @@ export function depthScale(arSamples, gray, w, h, range) {
   if (ratios.length < 30) return null;
   ratios.sort((a, b) => a - b);
   return ratios[Math.floor(ratios.length / 2)];
+}
+
+// Jeden punkt obrazu (u, v) z głębią d -> świat, z widoku z chwili zrobienia klatki.
+export function unprojectPoint(u, v, d, view) {
+  const { m, P } = view, xn = 2 * u - 1, yn = 1 - 2 * v;
+  const xv = ((xn - P[8]) / P[0]) * d, yv = ((yn - P[9]) / P[5]) * d, zv = -d;
+  return { x: m[0] * xv + m[4] * yv + m[8] * zv + m[12], y: m[1] * xv + m[5] * yv + m[9] * zv + m[13], z: m[2] * xv + m[6] * yv + m[10] * zv + m[14] };
+}
+// Głębia obiektu: mediana próbek ARCore w środkowej części ramki (u, v znormalizowane).
+export function boxDepth(samples, b) {
+  const mx = (b.x2 - b.x1) * 0.25, my = (b.y2 - b.y1) * 0.25, ds = [];
+  for (const [u, v, d] of samples) if (d > 0.15 && u >= b.x1 + mx && u <= b.x2 - mx && v >= b.y1 + my && v <= b.y2 - my) ds.push(d);
+  if (ds.length < 2) return 0;
+  ds.sort((a, c) => a - c); return ds[Math.floor(ds.length / 2)];
 }

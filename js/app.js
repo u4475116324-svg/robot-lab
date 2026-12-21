@@ -3,14 +3,14 @@
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
 import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js";
 import { GridMap } from "./map.js";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale } from "./xr.js";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth } from "./xr.js";
 import { Mind, toBrainResult, sayPolish } from "./mind.js";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.3";
+const VERSION = "0.5.4";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -305,6 +305,7 @@ const toDets = (boxes, W, H) => boxes.map((b) => ({ cls: b.cls, id: b.id, conf: 
 
 /* ---------- wspólny krok decyzji ---------- */
 let lastDets = [], lastBoxes = [], srcW = 1, srcH = 1, lastScan = null, lastScanAt = 0, lastPose = null;
+let cycleLogN = 0;
 let fps = 0, detMs = 0, depthMs = 0, secN = 0, secStart = performance.now(), lastRes = null;
 function decide(now) {
   const scan = now - lastScanAt < 1500 ? lastScan : null;
@@ -314,9 +315,9 @@ function decide(now) {
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
   showMove(res.move, res.state, res.sub);
   cue(res.move); sendMotors(res.move);
-  log("cycle", {
+  if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
     state: res.state, sub: res.sub, move: res.move, front: scan ? +scan.front.toFixed(2) : null,
-    dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null]), yaw: +sensors.yaw.toFixed(1),
+    dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
     ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
@@ -403,20 +404,27 @@ function onArFrame(f) {
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
   if (!detBusy && !mind.busy) {
     const grabAt = performance.now();   // opóźnienie liczone od zrobienia klatki (z kopiowaniem obrazu)
-    const img = f.grabImage(640);
+    // co 3. klatka także model głębi; wtedy klatka 384 px (jakość głębi), inaczej 320 px (tyle i tak bierze YOLO)
+    const withDepth = !!arDepth && (grabN + 1) % 3 === 0;
+    const img = f.grabImage(withDepth ? 384 : 320);
     if (img) {
       lastImage = img; detBusy = true; grabN++;
-      // co 3. klatka także model głębi (gęsta głębia z całego obrazu, uzupełnia dziury ARCore)
-      const withDepth = arDepth && grabN % 3 === 0;
-      let snap = null, arSamples = null, camAt = null;
-      if (withDepth) {
-        snap = f.viewSnapshot(); camAt = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
-        arSamples = [];
-        for (let r = 0; r < 15; r++) for (let c = 0; c < 20; c++) { const u = (c + 0.5) / 20, v = (r + 0.5) / 15; arSamples.push([u, v, f.depthAt(u, v)]); }
-      }
+      // pozycja kamery i głębia ARCore z TEJ chwili – wyniki przyjdą później, gdy robot już się przesunie
+      const snap = f.viewSnapshot(), camAt = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
+      const arSamples = [];
+      const gc = withDepth ? 20 : 16, gr = withDepth ? 15 : 12;
+      for (let r = 0; r < gr; r++) for (let c = 0; c < gc; c++) { const u = (c + 0.5) / gc, v = (r + 0.5) / gr; arSamples.push([u, v, f.depthAt(u, v)]); }
       detect(arDet, img).then(async (r) => {
         arStat.det++; arStat.lat.push(performance.now() - grabAt);
-        detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
+        detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes;
+        // położenie celu w pokoju: głębia ARCore w środku ramki + pozycja z chwili zrobienia klatki
+        lastDets = toDets(r.boxes, srcW, srcH).map((d, i) => {
+          const b = r.boxes[i], nb = { x1: b.x1 / srcW, x2: b.x2 / srcW, y1: b.y1 / srcH, y2: b.y2 / srcH };
+          const dep = boxDepth(arSamples, nb);
+          if (!dep) return d;
+          const p = unprojectPoint((nb.x1 + nb.x2) / 2, (nb.y1 + nb.y2) / 2, dep, snap);
+          return { ...d, w: { x: p.x, z: p.z }, dist: dep };
+        });
         drawThumb(img, r.boxes);
         if (withDepth) {
           const d = await arDepth.predict(img, { colormap: "gray", depthViz: "metric" });
@@ -433,9 +441,6 @@ function onArFrame(f) {
       }).catch((e) => log("det-error", { err: e.message })).finally(() => { detBusy = false; });
     }
   }
-  // ślad przejazdu: miejsce pod robotem jest na pewno wolne
-  map.addTrail(f.pose.x, f.pose.z);
-  const boxesNorm = () => lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
   // głębia ARCore -> punkty -> mapa i skan
   if (now - lastDepthAt > 200) {
     lastDepthAt = now;
@@ -450,7 +455,7 @@ function onArFrame(f) {
       mapUpdate(boxes.length ? f.sampleDepth(48, 36, inBox) : all, cam, true);
     }
   }
-  if (now - lastDecideAt > 150) { lastDecideAt = now; decide(now); }
+  decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }

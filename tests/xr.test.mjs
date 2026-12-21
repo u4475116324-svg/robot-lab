@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth } from "../js/xr.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 t("głębia ARCore: podłoga i ściana 1 m przed robotem", () => {
@@ -22,5 +22,13 @@ t("model głębi -> punkty w świecie + skala względem ARCore", () => {
   for (let i = 0; i < pts.length; i += 3) assert.ok(Math.abs(pts[i + 2] - (3 - 2.004)) < 0.02, "z=" + pts[i + 2]);
   const ar = []; for (let k = 0; k < 40; k++) ar.push([Math.random(), Math.random(), 2.4]);
   assert.ok(Math.abs(depthScale(ar, gray, w, h, [1, 3]) - 1.2) < 0.01, "skala 1.2");
+});
+t("położenie obiektu z ramki + głębi ARCore", () => {
+  const samples = []; for (let r = 0; r < 12; r++) for (let c = 0; c < 16; c++) { const u = (c + .5) / 16, v = (r + .5) / 12; samples.push([u, v, u > 0.4 && u < 0.6 ? 1.5 : 3]); }
+  const d = boxDepth(samples, { x1: 0.4, x2: 0.6, y1: 0.3, y2: 0.8 });
+  assert.ok(Math.abs(d - 1.5) < 0.01, "głębia w ramce " + d);
+  const m = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.15,0,1]), P = new Float32Array(16); P[0] = 1.5; P[5] = 1.2;
+  const p = unprojectPoint(0.5, 0.5, 1.5, { m, P });
+  assert.ok(Math.abs(p.z + 1.5) < 0.01 && Math.abs(p.x) < 0.01, JSON.stringify(p));
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

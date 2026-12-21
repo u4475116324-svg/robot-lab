@@ -7,6 +7,8 @@ export const DEFAULTS = {
   personNear: 0.8, catNear: 0.45, conf: 0.35,
   useMind: true,          // pytaj VLM, gdy szukanie / chowanie utknie
   confirmHits: 3,         // tyle wykryć celu w ciągu 1,5 s, zanim robot uzna, że naprawdę go widzi
+  personNearDist: 0.7,    // m – „jestem przy tobie” (gdy znamy położenie celu w pokoju)
+  catNearDist: 0.45,      // m – „mam cię, kocie”
 };
 export const CLS = { person: 0, cat: 15 };
 
@@ -181,7 +183,9 @@ export class Brain {
     if (cand) {
       this.hits.push(now);
       if (this.hits.length >= cfg.confirmHits || (this.target && now - this.target.t < SEEN_MS)) {
-        this.target = { ...cand, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1;
+        // położenie w pokoju (w) – z tej detekcji albo zapamiętane z poprzedniej tego samego celu
+        const w = cand.w || (this.target && this.target.w && (cand.id == null || cand.id === this.target.id) ? this.target.w : null);
+        this.target = { ...cand, w, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1;
       }
     }
     const visible = this.target && now - this.target.t < SEEN_MS ? this.target : null;
@@ -195,10 +199,20 @@ export class Brain {
       case "come": case "find": case "chase": {
         const limit = (this.state === "chase" ? 30000 : 60000) * (tour ? 6 : 1);
         if (now - this.t0 > limit) return out("stop", this.state === "chase" ? "Kot uciekł." : "Nie mogę cię znaleźć.", true);
+        const near = this.state === "chase" ? cfg.catNear : cfg.personNear;
+        const nearDist = this.state === "chase" ? cfg.catNearDist : cfg.personNearDist;
+        const done = this.state === "chase" ? "Mam cię, kocie!" : "Jestem!";
+        const pose = inp.pose;
+        if (visible && pose && visible.w) {
+          // znamy położenie celu w pokoju: kierujemy się według pozycji ARCore (co klatkę), nie tylko według ramki
+          this.sub = "approach";
+          const r = this.steerTo(visible.w, ctx, 1.0);
+          if (r.dist <= nearDist || visible.h >= near) return out("stop", done, true);
+          if (ctx.blocked && Math.abs(r.err) < 0.5) return r.dist < nearDist * 1.6 ? out("stop", done, true) : out(ctx.freerTurn());
+          return out(r.move);
+        }
         if (visible) {
           this.sub = "approach";
-          const near = this.state === "chase" ? cfg.catNear : cfg.personNear;
-          const done = this.state === "chase" ? "Mam cię, kocie!" : "Jestem!";
           if (visible.h >= near) return out("stop", done, true);
           const err = visible.cx;
           if (Math.abs(err) > 0.35) return out(err < 0 ? "turnLeft" : "turnRight");
@@ -206,7 +220,14 @@ export class Brain {
           if (Math.abs(err) > 0.12) return out(err < 0 ? "forwardLeft" : "forwardRight");
           return out(ctx.slowZone ? "slow" : "forward");
         }
-        if (this.sub === "approach") this.sub = null;   // zgubiony cel -> szukamy dalej
+        // cel zniknął z kadru: najpierw jedź tam, gdzie go ostatnio widziałeś (do 5 s), potem szukaj
+        if (pose && this.target && this.target.w && now - this.target.t < 5000) {
+          this.sub = "toLastSeen";
+          const r = this.steerTo(this.target.w, ctx, 0.8);
+          if (r.dist < 0.4 || (ctx.blocked && Math.abs(r.err) < 0.5)) { this.target.w = null; this.sub = null; return out("stop"); }
+          return out(r.move);
+        }
+        if (this.sub === "approach" || this.sub === "toLastSeen") this.sub = null;   // zgubiony cel -> szukamy dalej
         return this.search(ctx, tour);
       }
       case "hide": return this.hide(ctx, tour);
@@ -384,6 +405,17 @@ export class Brain {
     const fr = this.map.frontiers(pose, { minDist: 2, max: 20 }).sort((a, b) => b.d - a.d);
     for (const f of fr) if (this.map.plan(pose, f)) return { x: f.x, z: f.z };
     return null;
+  }
+
+  // kierowanie do punktu w pokoju według pozycji; zwraca ruch, błąd kąta i odległość
+  steerTo(w, ctx, slowBelow = 1.0) {
+    const pose = ctx.inp.pose, dx = w.x - pose.x, dz = w.z - pose.z, dist = Math.hypot(dx, dz);
+    const err = wrap(Math.atan2(dx, -dz) - pose.heading);
+    let move;
+    if (Math.abs(err) > 0.5) move = err > 0 ? "turnRight" : "turnLeft";
+    else if (Math.abs(err) > 0.15) move = err > 0 ? "forwardRight" : "forwardLeft";
+    else move = ctx.slowZone || dist < slowBelow ? "slow" : "forward";
+    return { move, err, dist };
   }
 
   /* ---------- jazda do punktu po trasie z mapy ---------- */
