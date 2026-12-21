@@ -10,7 +10,7 @@ const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.4";
+const VERSION = "0.5.5";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -402,6 +402,8 @@ function onArFrame(f) {
   if (!f.pose) return;
   lastPose = f.pose; sensors.yaw = (-f.pose.heading * 180) / Math.PI;
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
+  // ramki ludzi i kota (z zapasem) – tych miejsc nie wpisujemy na mapę jako przeszkód
+  const boxesNorm = () => lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
   if (!detBusy && !mind.busy) {
     const grabAt = performance.now();   // opóźnienie liczone od zrobienia klatki (z kopiowaniem obrazu)
     // co 3. klatka także model głębi; wtedy klatka 384 px (jakość głębi), inaczej 320 px (tyle i tak bierze YOLO)
