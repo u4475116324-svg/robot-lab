@@ -62,7 +62,7 @@
 </style>
 </head>
 <body>
-<header><h1>Robot Lab</h1><span class="dim">test telefonu · v0.5-test</span><a href="./" style="margin-left:auto;color:#8a93a0;font-size:13px">menu</a></header>
+<header><h1>Robot Lab</h1><span class="dim">test telefonu · v0.6-test</span><a href="./" style="margin-left:auto;color:#8a93a0;font-size:13px">menu</a></header>
 <div id="errBox" hidden style="margin:10px 12px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
 
 <section>
@@ -205,6 +205,25 @@
   <div class="status" id="vlmStatus"></div>
   <canvas id="vlmFrame" style="max-width:220px;border-radius:8px;display:block;margin-top:8px" width="10" height="10"></canvas>
   <pre id="vlmOut" style="white-space:pre-wrap;background:#090b0d;border:1px solid #1f242b;border-radius:8px;padding:8px;font-size:13px;min-height:3em"></pre>
+</section>
+
+<section>
+  <h2>5d. Mózg decyzyjny: mały model tekstowy (bez zdjęć)</h2>
+  <p class="dim">Model nie steruje kołami – dostaje opis sytuacji (pokój, co widać, mapa) i listę opcji, i wybiera jedną literę.
+    Nic nie wychodzi z telefonu. Mierzymy czas jednej decyzji i czy wybór ma sens (4 scenki, w tym komenda po polsku).</p>
+  <div class="row">
+    <label>Model
+      <select id="decModel">
+        <option value="lfm230m">LFM2.5-230M (najmniejszy)</option>
+        <option value="qwen06">Qwen3-0.6B</option>
+        <option value="lfm12b">LFM2.5-1.2B-Instruct (mądrzejszy)</option>
+      </select>
+    </label>
+    <button id="btnDecLoad" class="primary">Wczytaj</button>
+    <button id="btnDecBench" disabled>Test: 4 decyzje ×2</button>
+  </div>
+  <div class="status" id="decStatus"></div>
+  <pre id="decOut" style="white-space:pre-wrap;background:#090b0d;border:1px solid #1f242b;border-radius:8px;padding:8px;font-size:13px;min-height:3em"></pre>
 </section>
 
 <section>
@@ -648,7 +667,7 @@ function drawMap(c, path, cur, fwd) {
 
 /* ---------- 6. raport ---------- */
 function buildReport() {
-  const L = ["ROBOT LAB v0.5-test – raport", new Date().toISOString(), "", "[Funkcje]"];
+  const L = ["ROBOT LAB v0.6-test – raport", new Date().toISOString(), "", "[Funkcje]"];
   for (const [k, v] of Object.entries(report.caps)) L.push(`${k}: ${v}`);
   L.push("", "[Porównanie wariantów]");
   report.compare.forEach((r) => L.push(r.blad ? `${r.model} ${r.plik}: BŁĄD ${r.blad}` : `${r.model} ${r.plik} (${r.urzadzenie}): ${r.ms} ms / ${r.ms_calosc} ms`));
@@ -657,6 +676,7 @@ function buildReport() {
   L.push("", "[ARCore]", report.xr ? JSON.stringify(report.xr) : "nie testowano");
   L.push("", "[YOLO w ARCore]", report.xrcam ? JSON.stringify(report.xrcam) : "nie testowano");
   L.push("", "[VLM]", report.vlm ? JSON.stringify(report.vlm) : "nie testowano");
+  L.push("", "[Mózg decyzyjny]", report.dec ? JSON.stringify(report.dec) : "nie testowano");
   L.push("", "[Głos i czujniki]", `rozpoznawanie: ${report.voice.rozpoznawanie || "nie testowano"}`, `głos: ${report.voice.glos || "nie testowano"}`, `żyroskop: ${report.gyro || "nie testowano"}`);
   if (window.__errs && window.__errs.length) L.push("", "[Błędy]", ...window.__errs);
   return L.join("\n");
@@ -926,6 +946,89 @@ async function benchVLM() {
   } catch (e) { yoloBg.on = false; console.error(e); vlmStatus("✗ błąd: " + (e.message || e)); }
   $("#btnVlmAsk").disabled = false; $("#btnVlmBench").disabled = false;
 }
+
+/* ---------- 5d. Mózg decyzyjny: mały model tekstowy wybiera opcję ---------- */
+const DEC_MODELS = {
+  lfm230m: ["LiquidAI/LFM2.5-230M-ONNX"],
+  qwen06: ["onnx-community/Qwen3-0.6B-ONNX"],
+  lfm12b: ["LiquidAI/LFM2.5-1.2B-Instruct-ONNX"],
+};
+const DEC_DTYPES = ["q4f16", "q4", "fp16"];
+const DEC_SYS = "You are the decision module of a small toy robot that drives on the floor of a family flat. " +
+  "You get the current situation and numbered options. Reply with exactly one letter: the best option.";
+const DEC_CASES = [
+  { name: "szukaj kota", ok: ["B", "C"], q: "Task: find the cat.\nNow in: hallway. Kitchen: searched 1 minute ago, no cat. Bedroom: not searched yet, has a bed and a wardrobe. Living room: not searched yet, has a sofa. The cat likes to sleep on soft furniture.\nOptions:\nA) go to the kitchen\nB) go to the bedroom\nC) go to the living room\nD) wait here\nAnswer:" },
+  { name: "chowaj się", ok: ["B", "D"], q: "Task: hide from the child (hide and seek).\nThe child is counting in the kitchen.\nOptions:\nA) stay in the hallway next to the kitchen door\nB) go behind the sofa in the living room, far from the kitchen\nC) drive into the kitchen\nD) go under the bed in the bedroom, far from the kitchen\nAnswer:" },
+  { name: "zablokowana droga", ok: ["B"], q: "Task: drive to the kitchen.\nThe way ahead has been blocked for 10 seconds (something stands in the doorway). Another way through the living room is 3 metres longer and free.\nOptions:\nA) keep pushing forward\nB) take the other way through the living room\nC) give up and say you cannot\nD) spin in place\nAnswer:" },
+  { name: "komenda po polsku", ok: ["A"], q: "The child said in Polish: \"zobacz, gdzie jest Mruczek\" (Mruczek is the name of the family cat).\nWhich command did the child mean?\nOptions:\nA) find the cat\nB) come to the child\nC) go to the kitchen\nD) hide\nAnswer:" },
+];
+let dec = null;
+const decStatus = (t) => ($("#decStatus").textContent = t);
+async function loadDec() {
+  const key = $("#decModel").value;
+  $("#btnDecLoad").disabled = true; $("#btnDecBench").disabled = true;
+  let id = DEC_MODELS[key][0];
+  try {
+    decStatus("wczytuję Transformers.js…");
+    TJS = TJS || (await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2"));
+    if (dec) { try { await dec.model.dispose(); } catch {} dec = null; }
+    const files = {};
+    const cb = (p) => {
+      if (p.status === "progress" && p.file) {
+        files[p.file] = p;
+        const loaded = Object.values(files).reduce((a, f) => a + (f.loaded || 0), 0), total = Object.values(files).reduce((a, f) => a + (f.total || 0), 0);
+        decStatus(`pobieram ${id}: ${(loaded / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`);
+      }
+    };
+    const t0 = performance.now(); let tok = null, model = null, used = null; const tried = [];
+    outer: for (const cand of DEC_MODELS[key]) {
+      id = cand;
+      try { tok = await TJS.AutoTokenizer.from_pretrained(id, { progress_callback: cb }); }
+      catch (e) { tried.push(`${id}: ${String(e.message || e).slice(0, 80)}`); continue; }
+      for (const dtype of DEC_DTYPES) {
+        try { model = await TJS.AutoModelForCausalLM.from_pretrained(id, { device: "webgpu", dtype, progress_callback: cb }); used = dtype; break outer; }
+        catch (e) { tried.push(`${id} ${dtype}: ${String(e.message || e).slice(0, 80)}`); }
+      }
+    }
+    if (!model) throw new Error("żaden wariant się nie wczytał – " + tried.join(" | "));
+    const loadS = (performance.now() - t0) / 1000;
+    dec = { key, id, tok, model };
+    report.dec = { model: id, dtype: used, wczytanie_s: +loadS.toFixed(1), decyzje: [] };
+    decStatus(`✓ ${id} (${used}) wczytany w ${loadS.toFixed(0)} s`);
+    $("#btnDecBench").disabled = false;
+  } catch (e) { console.error(e); decStatus("✗ błąd: " + (e.message || e)); report.dec = { model: id, blad: String(e.message || e).slice(0, 300) }; }
+  $("#btnDecLoad").disabled = false;
+}
+async function askDec(c) {
+  const msgs = [{ role: "system", content: DEC_SYS }, { role: "user", content: c.q }];
+  const text = dec.tok.apply_chat_template(msgs, { add_generation_prompt: true, tokenize: false, enable_thinking: false });
+  const inputs = dec.tok(text, { add_special_tokens: false });
+  const nIn = inputs.input_ids.dims[1];
+  let answer = "";
+  const streamer = new TJS.TextStreamer(dec.tok, { skip_prompt: true, skip_special_tokens: true, callback_function: (t) => { answer += t; } });
+  const t0 = performance.now();
+  await dec.model.generate({ ...inputs, max_new_tokens: 4, do_sample: false, streamer });
+  const ms = Math.round(performance.now() - t0);
+  const letter = (answer.match(/[A-D]/) || ["?"])[0];
+  return { scenka: c.name, ms, tokeny_wejscia: nIn, odpowiedz: answer.trim().slice(0, 20), litera: letter, sensowna: c.ok.includes(letter) };
+}
+$("#btnDecLoad").onclick = loadDec;
+$("#btnDecBench").onclick = async () => {
+  if (!dec) return;
+  $("#btnDecBench").disabled = true; const out = [];
+  try {
+    decStatus("rozgrzewka…"); await askDec(DEC_CASES[0]);
+    for (let round = 0; round < 2; round++) for (const c of DEC_CASES) {
+      decStatus(`decyzja: ${c.name} (runda ${round + 1}/2)…`);
+      const r = await askDec(c); out.push(r);
+      $("#decOut").textContent = out.map((x) => `${x.sensowna ? "✓" : "✗"} ${x.scenka}: ${x.litera} (${x.odpowiedz}) – ${x.ms} ms, ${x.tokeny_wejscia} tok.`).join("\n");
+    }
+    const ms = out.map((x) => x.ms).sort((a, b) => a - b), med = ms[Math.floor(ms.length / 2)], good = out.filter((x) => x.sensowna).length;
+    report.dec.decyzje = out; report.dec.mediana_ms = med; report.dec.sensowne = `${good}/${out.length}`;
+    decStatus(`mediana ${med} ms na decyzję · sensowne wybory ${good}/${out.length}`);
+  } catch (e) { console.error(e); decStatus("✗ błąd: " + (e.message || e)); }
+  $("#btnDecBench").disabled = false;
+};
 $("#btnVlmLoad").onclick = loadVLM;
 $("#btnVlmAsk").onclick = async () => { $("#btnVlmAsk").disabled = true; try { await askVLM(); } catch (e) { vlmStatus("✗ błąd: " + (e.message || e)); } $("#btnVlmAsk").disabled = false; };
 $("#btnVlmBench").onclick = benchVLM;
