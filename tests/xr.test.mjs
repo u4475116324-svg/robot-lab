@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "../js/xr.js";
+import { GridMap } from "../js/map.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 t("głębia ARCore: podłoga i ściana 1 m przed robotem", () => {
@@ -30,5 +31,61 @@ t("położenie obiektu z ramki + głębi ARCore", () => {
   const m = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.15,0,1]), P = new Float32Array(16); P[0] = 1.5; P[5] = 1.2;
   const p = unprojectPoint(0.5, 0.5, 1.5, { m, P });
   assert.ok(Math.abs(p.z + 1.5) < 0.01 && Math.abs(p.x) < 0.01, JSON.stringify(p));
+});
+// pokój 4 x 3 m ze ścianami, szafką i wnęką; skan = punkty ścian widoczne z pozycji (promienie)
+function room() {
+  const segs = [[-2,-2, 2,-2],[2,-2, 2,1],[2,1, -2,1],[-2,1, -2,-2],[0.8,-2, 0.8,-1.4],[0.8,-1.4, 1.4,-1.4],[-2,-0.6, -1.4,-0.6],[-1.4,-0.6,-1.4,0.2]];
+  const hit = (ox, oz, dx, dz) => { let best = 1e9;
+    for (const [x1,z1,x2,z2] of segs) { const ex = x2-x1, ez = z2-z1, den = dx*ez - dz*ex; if (Math.abs(den) < 1e-9) continue;
+      const t = ((x1-ox)*ez - (z1-oz)*ex) / den, u = ((x1-ox)*dz - (z1-oz)*dx) / den; if (t > 0.05 && u >= 0 && u <= 1) best = Math.min(best, t); }
+    return best; };
+  const scan = (p, fov = 1.1, rays = 90, maxD = 2.5) => { const out = [];
+    for (let k = 0; k < rays; k++) { const a = p.heading - fov/2 + fov*k/(rays-1), dx = Math.sin(a), dz = -Math.cos(a), d = hit(p.x, p.z, dx, dz);
+      if (d <= maxD) out.push(p.x + dx*d, p.z + dz*d); }
+    return out; };
+  return { scan };
+}
+t("dopasowanie skanu: po skoku ARCore robot odnajduje się na mapie", () => {
+  const R = room(), map = new GridMap();
+  // mapa z objazdu: skany z wielu pozycji
+  for (let a = 0; a < 6.28; a += 0.2) for (const [x, z] of [[0,0],[-0.5,-0.8],[1,0],[-0.8,0.5]]) {
+    const pts = R.scan({ x, z, heading: a }); for (let i = 0; i < pts.length; i += 2) for (let r = 0; r < 4; r++) map.addObstacle(pts[i], pts[i+1], 12);
+  }
+  // prawdziwa pozycja po przewróceniu: przesunięta i obrócona względem tej sprzed skoku
+  const before = { x: 0, z: 0, heading: 0.3 }, truth = { x: 0.25, z: -0.2, heading: 0.3 + 0.26 };
+  // ARCore po resecie: zupełnie inny układ (surowa pozycja), poprawka zakotwiczona na pozycji sprzed skoku
+  const fix = new PoseFix(), raw = { x: 5.1, z: 2.9, heading: -2.9 };
+  fix.anchor(raw, before);
+  const est = fix.pose(raw);
+  assert.ok(Math.abs(est.x - before.x) < 1e-6 && Math.abs(est.heading - before.heading) < 1e-6, "kotwica");
+  // skan widziany naprawdę z pozycji truth, ale wpisany według est -> źle; dopasowanie ma to poprawić
+  const local = R.scan(truth), seen = [];
+  for (let i = 0; i < local.length; i += 2) {   // punkty w układzie robota -> układ według est
+    const dx = local[i] - truth.x, dz = local[i+1] - truth.z, a = est.heading - truth.heading, c = Math.cos(a), s = Math.sin(a);
+    seen.push(est.x + c*dx - s*dz, est.z + s*dx + c*dz);
+  }
+  const m = map.matchScan(seen, est.x, est.z, { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 });
+  assert.ok(m.score - m.score0 > Math.max(3, 0.12 * m.n) && m.score > 0.35 * m.n, JSON.stringify(m));
+  fix.apply(m, est.x, est.z, 1);
+  const p = fix.pose(raw);
+  assert.ok(Math.hypot(p.x - truth.x, p.z - truth.z) < 0.12, "pozycja " + p.x.toFixed(2) + "," + p.z.toFixed(2));
+  assert.ok(Math.abs(p.heading - truth.heading) < 0.07, "kierunek " + p.heading.toFixed(2) + " vs " + truth.heading.toFixed(2));
+});
+t("dopasowanie skanu: bez błędu nic nie zmienia", () => {
+  const R = room(), map = new GridMap();
+  for (let a = 0; a < 6.28; a += 0.2) { const pts = R.scan({ x: 0, z: 0, heading: a }); for (let i = 0; i < pts.length; i += 2) map.addObstacle(pts[i], pts[i+1], 40); }
+  const m = map.matchScan(R.scan({ x: 0, z: 0, heading: 0.5 }), 0, 0);
+  assert.ok(!(m.score - m.score0 > Math.max(3, 0.12 * m.n)), "nie powinno poprawiać: " + JSON.stringify(m));
+});
+t("dywan, kartka i pojedynczy odblask nie są przeszkodami na mapie", () => {
+  const pts = [], st = {};
+  // podłoga na wysokości 0, kamera 0,15 m; siatka punktów podłogi 0,3–2 m przed robotem
+  for (let z = 0.3; z < 2; z += 0.05) for (let x = -0.6; x <= 0.6; x += 0.05) pts.push(x, 0, -z);
+  for (let z = 0.8; z < 1.4; z += 0.05) for (let x = -0.3; x <= 0.3; x += 0.05) pts.push(x, 0.015, -z);   // dywan 1,5 cm
+  pts.push(0.5, 0.07, -1.0);                                                                             // odblask: jeden punkt 7 cm
+  for (let y = 0.02; y < 0.4; y += 0.04) for (let x = -0.2; x <= 0.2; x += 0.05) pts.push(x, y, -1.8);   // szafka 1,8 m
+  const r = classifyPoints(new Float32Array(pts), 0.15, st, { camHeight: 0.15, cam: { x: 0, y: 0.15, z: 0 } });
+  const nearZ = []; for (let i = 1; i < r.near.length; i += 2) nearZ.push(r.near[i]);
+  assert.ok(nearZ.length > 5 && nearZ.every((z) => z < -1.7), "na mapę trafia tylko szafka: " + nearZ.map((z) => z.toFixed(2)).join(","));
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

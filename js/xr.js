@@ -132,15 +132,29 @@ export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.5,
   // wyraźna podłoga w kadrze -> szybkie dopasowanie (telefon zmienia wysokość), słaba -> powoli
   const a = strong ? 0.5 : 0.1;
   state.floorY = state.floorY == null ? measured : state.floorY * (1 - a) + measured * a;
-  const floor = [], obst = [], near = [];
+  const floor = [], obst = [], cand = [];
   for (let i = 0; i < pts.length; i += 3) {
     const h = pts[i + 1] - state.floorY;
     const dist = cam ? Math.hypot(pts[i] - cam.x, pts[i + 2] - cam.z) : 1, far = dist > maxDist;
-    const tol = Math.max(0.04, 0.025 * dist);
+    // podłoga z zapasem na szum (płytki odbijają światło, głębia „faluje”)
+    const tol = Math.max(0.045, 0.03 * dist);
     if (Math.abs(h) < tol) { if (!far) floor.push(pts[i], pts[i + 2]); }
-    else if (h > tol + 0.02 && h < maxH) { obst.push(pts[i], pts[i + 2]); if (!far) near.push(pts[i], pts[i + 2]); }
+    // przeszkoda dopiero od ok. 8 cm (bliżej) do 11 cm (2,5 m); dywan, kartka, kabel na płasko to „ani to, ani to”
+    else if (h > tol + 0.035 && h < maxH) { obst.push(pts[i], pts[i + 2]); if (!far) cand.push(pts[i], pts[i + 2], h); }
   }
-  // obst – wszystkie przeszkody (do skanu), near – tylko bliskie i pewniejsze (do mapy)
+  // do mapy tylko przeszkody potwierdzone przez kilka punktów w tym samym miejscu (10 cm), na różnych wysokościach
+  // – pojedyncze „wyskoki” głębi (odblaski) odpadają, prawdziwy mebel czy ściana daje cały słupek punktów
+  const cells = new Map();
+  for (let i = 0; i < cand.length; i += 3) {
+    const key = Math.floor(cand[i] / 0.1) * 100003 + Math.floor(cand[i + 1] / 0.1);
+    const c = cells.get(key); if (c) { c.n++; c.lo = Math.min(c.lo, cand[i + 2]); c.hi = Math.max(c.hi, cand[i + 2]); } else cells.set(key, { n: 1, lo: cand[i + 2], hi: cand[i + 2] });
+  }
+  const near = [];
+  for (let i = 0; i < cand.length; i += 3) {
+    const c = cells.get(Math.floor(cand[i] / 0.1) * 100003 + Math.floor(cand[i + 1] / 0.1));
+    if (c.n >= 3 || (c.n >= 2 && c.hi - c.lo > 0.03)) near.push(cand[i], cand[i + 1]);
+  }
+  // obst – wszystkie przeszkody (do skanu), near – tylko bliskie i potwierdzone (do mapy)
   return { floor, obst, near, floorY: state.floorY };
 }
 
@@ -191,3 +205,31 @@ export function boxDepth(samples, b) {
   if (ds.length < 2) return 0;
   ds.sort((a, c) => a - c); return ds[Math.floor(ds.length / 2)];
 }
+
+// Poprawka pozycji ARCore: obrót th wokół początku + przesunięcie (tx, tz) w płaszczyźnie podłogi.
+// Pozwala skleić mapę po „skoku” ARCore (np. po przewróceniu) i korygować powolny dryf dopasowaniem skanu.
+export class PoseFix {
+  constructor() { this.th = 0; this.tx = 0; this.tz = 0; }
+  pt(x, z) { const c = Math.cos(this.th), s = Math.sin(this.th); return { x: c * x - s * z + this.tx, z: s * x + c * z + this.tz }; }
+  pose(p) { const q = this.pt(p.x, p.z); return { x: q.x, y: p.y, z: q.z, heading: wrapA(p.heading + this.th) }; }
+  // punkty [x, y, z, ...] -> nowa tablica w układzie mapy
+  pts3(a) {
+    if (!a || (!this.th && !this.tx && !this.tz)) return a;
+    const c = Math.cos(this.th), s = Math.sin(this.th), o = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i += 3) { const x = a[i], z = a[i + 2]; o[i] = c * x - s * z + this.tx; o[i + 1] = a[i + 1]; o[i + 2] = s * x + c * z + this.tz; }
+    return o;
+  }
+  // po skoku: surowa pozycja raw ma odpowiadać poprzedniej poprawionej pozycji fixedPrev
+  anchor(raw, fixedPrev) {
+    this.th = wrapA(fixedPrev.heading - raw.heading);
+    const c = Math.cos(this.th), s = Math.sin(this.th);
+    this.tx = fixedPrev.x - (c * raw.x - s * raw.z); this.tz = fixedPrev.z - (s * raw.x + c * raw.z);
+  }
+  // wynik dopasowania skanu (obrót dth wokół (cx, cz) + przesunięcie) dołożony do poprawki; k – jaka część
+  apply(m, cx, cz, k = 1) {
+    const dth = m.dth * k, dx = m.dx * k, dz = m.dz * k, c = Math.cos(dth), s = Math.sin(dth);
+    const ox = this.tx - cx, oz = this.tz - cz;
+    this.th = wrapA(this.th + dth); this.tx = c * ox - s * oz + cx + dx; this.tz = s * ox + c * oz + cz + dz;
+  }
+}
+function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }

@@ -30,6 +30,36 @@ export class GridMap {
     }
   }
 
+  // Dopasowanie skanu do mapy: punkty przeszkód [x, z, ...] (już w układzie mapy) próbujemy przesunąć
+  // i obrócić wokół robota (cx, cz) tak, by trafiały w znane przeszkody, a nie w znaną wolną podłogę.
+  // Zwraca najlepsze przesunięcie {dth, dx, dz} i wyniki (score – najlepszy, score0 – bez zmiany).
+  matchScan(pts, cx, cz, { maxXY = 0.15, stepXY = 0.05, maxTh = 0.08, stepTh = 0.026, maxPts = 160 } = {}) {
+    const n0 = pts.length / 2, every = Math.max(1, Math.ceil(n0 / maxPts)), P = [];
+    for (let i = 0; i < n0; i += every) P.push(pts[2 * i] - cx, pts[2 * i + 1] - cz);
+    const n = P.length / 2, inv = 1 / this.res, half = this.n / 2, N = this.n, occ = this.occ;
+    if (n < 15) return null;
+    const val = (x, z) => {
+      const i = Math.floor(x * inv + half), j = Math.floor(z * inv + half);
+      if (i < 0 || j < 0 || i >= N || j >= N) return 0;
+      const v = occ[j * N + i];
+      return v > 30 ? 1 : v > 5 ? 0.5 : v < -40 ? -0.5 : 0;
+    };
+    let best = null;
+    for (let th = -maxTh; th <= maxTh + 1e-9; th += stepTh) {
+      const c = Math.cos(th), s = Math.sin(th);
+      const rx = new Float32Array(n), rz = new Float32Array(n);
+      for (let k = 0; k < n; k++) { const x = P[2 * k], z = P[2 * k + 1]; rx[k] = c * x - s * z + cx; rz[k] = s * x + c * z + cz; }
+      for (let dz = -maxXY; dz <= maxXY + 1e-9; dz += stepXY) for (let dx = -maxXY; dx <= maxXY + 1e-9; dx += stepXY) {
+        let sc = 0; for (let k = 0; k < n; k++) sc += val(rx[k] + dx, rz[k] + dz);
+        // przy równym wyniku wolimy mniejszą zmianę
+        sc -= (Math.abs(dx) + Math.abs(dz) + Math.abs(th)) * 0.02 * n;
+        if (!best || sc > best.score) best = { dth: th, dx, dz, score: sc };
+      }
+    }
+    let score0 = 0; for (let k = 0; k < n; k++) score0 += val(P[2 * k] + cx, P[2 * k + 1] + cz);
+    return { ...best, score0, n };
+  }
+
   addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
   addFree(x, z, w = 6) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.max(-100, this.occ[c] - w); }
   // swobodne miejsce wzdłuż promienia od robota do punktu (bez samego punktu)
