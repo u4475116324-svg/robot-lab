@@ -435,7 +435,15 @@ export class Brain {
     const tgt = this.path && this.path.length ? this.path[0] : goal;
     const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - pose.heading);
     if (Math.abs(err) > 0.6) return err > 0 ? "turnRight" : "turnLeft";
-    if (ctx.blocked) return ctx.freerTurn();
+    if (ctx.blocked) {
+      // trasa prowadzi prosto w przeszkodę, której nie ma na mapie: wpisz ją mocno i od razu szukaj objazdu
+      // (inaczej robot kręcił się w miejscu przed ścianą, a trasa wciąż prowadziła przez nią)
+      const f = inp.scan && inp.scan.front > 0 ? Math.min(inp.scan.front, 1) : 0.35, h = pose.heading;
+      const sx = Math.sin(h), sz = -Math.cos(h), px = Math.cos(h), pz = Math.sin(h);
+      for (let o = -0.2; o <= 0.2001; o += 0.05) for (const extra of [0, 0.05]) this.map.addObstacle(pose.x + sx * (f + extra) + px * o, pose.z + sz * (f + extra) + pz * o, 60);
+      this.planT = Math.min(this.planT, now - 1100); this.blockedN = (this.blockedN || 0) + 1;   // nowa trasa za ≤0,4 s
+      return ctx.freerTurn();
+    }
     if (Math.abs(err) > 0.2) return err > 0 ? "forwardRight" : "forwardLeft";
     return ctx.slowZone || dist < 0.8 ? "slow" : "forward";
   }

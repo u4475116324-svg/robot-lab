@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.6";
-import { GridMap } from "./map.js?v=0.5.6";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "./xr.js?v=0.5.6";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.6";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.5.7";
+import { GridMap } from "./map.js?v=0.5.7";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix } from "./xr.js?v=0.5.7";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.5.7";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.6";
+const VERSION = "0.5.7";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -32,10 +32,12 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
-  arDepthModel: true, maxWords: 5,
+  arDepthModel: false, maxWords: 5,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+// 0.5.7: model głębi psuł mapę (skala względem ARCore skakała 0,3–0,6) – jednorazowo wyłączony; można włączyć w ustawieniach
+if (!settings.mig057) { settings.arDepthModel = false; settings.mig057 = true; saveSettings(); }
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
@@ -371,7 +373,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode() {
   if (running || arRunning) return;
@@ -412,15 +414,18 @@ function onArFrameInner(f) {
   if (!f.pose) return;
   // --- pilnowanie pozycji: skok ARCore (przewrócenie, utrata śledzenia) -> sklejamy układ i odnajdujemy się na mapie
   const raw = f.pose;
-  if (prevRaw && prevFixed) {
+  if (f.lost) lastLostAt = now;
+  if (prevRaw && prevFixed && now - lastLostAt < 3000) {
     const jump = Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z), turn = Math.abs(wrapA(raw.heading - prevRaw.heading));
     if (jump > 0.3 || turn > 0.7) {
       fix.anchor(raw, prevFixed); fixStat.jumps++;
       recoverUntil = now + 8000; mapPauseUntil = now + 1500;
-      log("pose-jump", { jump: +jump.toFixed(2), turn: +turn.toFixed(2) });
+      log("pose-jump", { jump: +jump.toFixed(2), turn: +turn.toFixed(2), afterLost: true });
       say("Ojej, zgubiłem się. Odnajduję się na mapie.");
     }
   }
+  else if (prevRaw && (Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z) > 0.3 || Math.abs(wrapA(raw.heading - prevRaw.heading)) > 0.7))
+    log("pose-jump", { jump: +Math.hypot(raw.x - prevRaw.x, raw.z - prevRaw.z).toFixed(2), turn: +Math.abs(wrapA(raw.heading - prevRaw.heading)).toFixed(2), afterLost: false });   // poprawka ARCore – zostawiamy
   prevRaw = { ...raw };
   const pose = fix.pose(raw);
   prevFixed = pose;
@@ -486,11 +491,11 @@ function onArFrameInner(f) {
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
       // dopasowanie skanu do mapy: po skoku szeroko (odnajdywanie się), normalnie delikatnie (dryf)
       const recovering = now < recoverUntil; let matched = false;
-      if (!f.lost && near.length >= 40 && (recovering || now - lastMatchAt > 600)) {
+      if (!f.lost && near.length >= 40 && recovering && now - lastMatchAt > 300) {
         lastMatchAt = now;
         const m = map.matchScan(near, f.pose.x, f.pose.z, recovering ? { maxXY: 0.6, maxTh: 0.42, stepTh: 0.052 } : {});
         if (m && m.score - m.score0 > Math.max(3, 0.12 * m.n) && m.score > 0.35 * m.n) {
-          fix.apply(m, f.pose.x, f.pose.z, recovering ? 1 : 0.5); fixStat.matches++;
+          fix.apply(m, f.pose.x, f.pose.z, 1); fixStat.matches++;
           log("scan-match", { dth: +(m.dth * 57.3).toFixed(1), dx: +m.dx.toFixed(2), dz: +m.dz.toFixed(2), score: +m.score.toFixed(1), score0: +m.score0.toFixed(1), n: m.n, rec: recovering });
           if (recovering) { recoverUntil = 0; say("Już wiem, gdzie jestem."); }
           matched = true;   // tę porcję punktów pomijamy – następna przyjdzie już w poprawionym układzie
@@ -513,7 +518,7 @@ function mapUpdate(pts, cam, fromAR) {
 
 function onArEnd() {
   arRunning = false; document.documentElement.classList.remove("ar");
-  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, jumps: fixStat.jumps, matches: fixStat.matches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
+  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
   cleanup();
 }
 function drawThumb(img, boxes) {

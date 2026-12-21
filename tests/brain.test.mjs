@@ -315,5 +315,31 @@ t("cel zniknął: najpierw jedzie tam, gdzie go widział, potem szuka", () => {
   assert.notEqual(r3.sub, "toLastSeen", "po dojeździe – szukanie");
 });
 
+t("ściana, której nie ma na mapie: robot ją zapamiętuje i objeżdża przez przejście", () => {
+  const map = new GridMap(), b = new Brain({ useMind: false }, map);
+  map.setPlace("kuchnia", 0, -3);
+  // znany tylko ślad z boku (przejście przy x = 1,2); prosto przez z = -1,5 jest ściana, której mapa nie zna
+  for (let z = 0; z >= -3; z -= 0.15) map.addTrail(1.2, z);
+  for (let x = 0; x <= 1.2; x += 0.15) { map.addTrail(x, 0); map.addTrail(x, -3); }
+  // mapa „myśli”, że na wprost jest wolna podłoga (jak w logu: trasa szła prosto przez nieznaną ścianę)
+  for (let z = 0; z >= -3; z -= 0.05) for (let x = -0.5; x <= 0.5; x += 0.05) map.addFree(x, z, 100);
+  const wallZ = -1.5, inWall = (x) => x < 0.6;
+  const scanFn = (p) => {   // odległość do ściany na wprost (tylko gdy jedzie w jej stronę)
+    const sz = -Math.cos(p.heading), sx = Math.sin(p.heading);
+    if (sz < -0.3 && p.z > wallZ) { const d = (p.z - wallZ) / -sz, hx = p.x + sx * d; if (inWall(hx) && d < 3) return { front: d, leftFree: 2, rightFree: 2, freestAngle: 0.8 }; }
+    return free;
+  };
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [];
+  for (let i = 0; i < 1500 && b.state === "goto"; i++) {
+    t += 200; const r = b.update({ dets: [], scan: scanFn(pose), pose: { ...pose } }, t); if (r.say) says.push(r.say);
+    const m = r.move, sp = { forward: 0.06, slow: 0.04, forwardLeft: 0.04, forwardRight: 0.04 }[m] || 0;
+    if (/Left/.test(m)) pose.heading -= m === "turnLeft" ? 0.2 : 0.06;
+    if (/Right/.test(m)) pose.heading += m === "turnRight" ? 0.2 : 0.06;
+    const nx = pose.x + Math.sin(pose.heading) * sp, nz = pose.z - Math.cos(pose.heading) * sp;
+    if (!(inWall(nx) && ((pose.z > wallZ) !== (nz > wallZ)))) { pose.x = nx; pose.z = nz; }   // przez ścianę nie przejedzie
+  }
+  assert.ok(says.some((s) => /Jestem/.test(s)), "dojechał: " + says.join(" | ") + " poz " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

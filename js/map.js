@@ -105,6 +105,9 @@ export class GridMap {
     const toC = (p) => { const i = Math.floor((p.x - this.origin) / R), j = Math.floor((p.z - this.origin) / R); return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i; };
     const s = toC(start), g = toC(goal);
     if (s < 0 || g < 0) return null;
+    // miejsce, w którym robot teraz stoi, jest przejezdne (poszerzone przeszkody obok nie mogą go „zamurować”)
+    { const si = s % N, sj = Math.floor(s / N), sr = Math.ceil(0.12 / R);
+      for (let dj = -sr; dj <= sr; dj++) for (let di = -sr; di <= sr; di++) { const a = si + di, b = sj + dj; if (a >= 0 && b >= 0 && a < N && b < N && !blocked[b * N + a]) inflated[b * N + a] = 0; } }
     inflated[s] = 0; inflated[g] = 0;                 // start i cel zawsze dostępne
     const full = coarse * coarse;
     const cost = (k) => (onTrail[k] ? 0.8 : unknown[k] >= full ? 2.5 : 1);  // ślad tani, nieznane droższe
