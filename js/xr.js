@@ -70,6 +70,15 @@ export class ARSession {
       const fx = -m[8], fz = -m[10];
       api.pose = { x: m[12], y: m[13], z: m[14], heading: Math.atan2(fx, -fz) };
       api.hfov = 2 * Math.atan(1 / P[0]);
+      api.viewSnapshot = () => ({ m: Float32Array.from(m), P: Float32Array.from(P) });
+      let diCache;
+      // głębia ARCore w punkcie (u, v) widoku – tylko w trakcie tej klatki
+      api.depthAt = (u, v) => {
+        if (!this.hasDepth) return 0;
+        if (diCache === undefined) { try { diCache = frame.getDepthInformation(view) || null; } catch { diCache = null; } }
+        if (!diCache) return 0;
+        try { return diCache.getDepthInMeters(u, v); } catch { return 0; }
+      };
       api.grabImage = (maxSide = 640) => {
         if (!view.camera) return null;
         const tex = this.binding.getCameraImage(view.camera);
@@ -123,10 +132,45 @@ export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.5,
   const floor = [], obst = [], near = [];
   for (let i = 0; i < pts.length; i += 3) {
     const h = pts[i + 1] - state.floorY;
-    const far = cam ? Math.hypot(pts[i] - cam.x, pts[i + 2] - cam.z) > maxDist : false;
-    if (Math.abs(h) < 0.04) { if (!far) floor.push(pts[i], pts[i + 2]); }
-    else if (h > 0.06 && h < maxH) { obst.push(pts[i], pts[i + 2]); if (!far) near.push(pts[i], pts[i + 2]); }
+    const dist = cam ? Math.hypot(pts[i] - cam.x, pts[i + 2] - cam.z) : 1, far = dist > maxDist;
+    const tol = Math.max(0.04, 0.025 * dist);
+    if (Math.abs(h) < tol) { if (!far) floor.push(pts[i], pts[i + 2]); }
+    else if (h > tol + 0.02 && h < maxH) { obst.push(pts[i], pts[i + 2]); if (!far) near.push(pts[i], pts[i + 2]); }
   }
   // obst – wszystkie przeszkody (do skanu), near – tylko bliskie i pewniejsze (do mapy)
   return { floor, obst, near, floorY: state.floorY };
+}
+
+// Mapa głębi z modelu (szarość liniowa w [lo, hi] m) -> punkty 3D w świecie, z widoku z chwili zrobienia klatki.
+// scale: poprawka skali względem ARCore (mediana stosunku), skip(u, v): pomija np. ramki ludzi.
+export function unprojectDepthMap(gray, w, h, range, view, { cols = 64, rows = 48, scale = 1, skip = null, maxD = 6 } = {}) {
+  const [lo, hi] = range, k = (hi - lo) / 255, { m, P } = view;
+  const out = new Float32Array(cols * rows * 3); let n = 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const u = (c + 0.5) / cols, v = (r + 0.5) / rows;
+    if (skip && skip(u, v)) continue;
+    const px = Math.min(w - 1, Math.floor(u * w)), py = Math.min(h - 1, Math.floor(v * h));
+    const d = (lo + gray[(py * w + px) * 4] * k) * scale;
+    if (!(d > 0.1 && d < maxD)) continue;
+    const xn = 2 * u - 1, yn = 1 - 2 * v;
+    const xv = ((xn - P[8]) / P[0]) * d, yv = ((yn - P[9]) / P[5]) * d, zv = -d;
+    out[n++] = m[0] * xv + m[4] * yv + m[8] * zv + m[12];
+    out[n++] = m[1] * xv + m[5] * yv + m[9] * zv + m[13];
+    out[n++] = m[2] * xv + m[6] * yv + m[10] * zv + m[14];
+  }
+  return out.subarray(0, n);
+}
+
+// Skala modelu względem ARCore: mediana dAR / dModel w tych samych punktach obrazu.
+export function depthScale(arSamples, gray, w, h, range) {
+  const [lo, hi] = range, k = (hi - lo) / 255, ratios = [];
+  for (const [u, v, dAR] of arSamples) {
+    if (!(dAR > 0.2 && dAR < 4)) continue;
+    const px = Math.min(w - 1, Math.floor(u * w)), py = Math.min(h - 1, Math.floor(v * h));
+    const dm = lo + gray[(py * w + px) * 4] * k;
+    if (dm > 0.1) ratios.push(dAR / dm);
+  }
+  if (ratios.length < 30) return null;
+  ratios.sort((a, b) => a - b);
+  return ratios[Math.floor(ratios.length / 2)];
 }

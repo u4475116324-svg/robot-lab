@@ -3,14 +3,14 @@
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
 import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js";
 import { GridMap } from "./map.js";
-import { ARSession, arSupported, classifyPoints } from "./xr.js";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale } from "./xr.js";
 import { Mind, toBrainResult, sayPolish } from "./mind.js";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.5.1";
+const VERSION = "0.5.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -32,6 +32,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
+  arDepthModel: true, maxWords: 5,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -41,6 +42,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -120,8 +122,11 @@ function speak(text, { priority = false } = {}) {
   if (!("speechSynthesis" in window) || !text) return;
   if (priority) speechSynthesis.cancel(); else if (speechSynthesis.speaking) return;
   const u = new SpeechSynthesisUtterance(text); u.lang = "pl-PL"; if (plVoice) u.voice = plVoice; u.rate = 1.1;
+  u.onend = u.onerror = () => { lastSpokeAt = performance.now(); };
+  lastSpokeAt = performance.now() + 5000;   // do końca wypowiedzi
   speechSynthesis.speak(u);
 }
+let lastSpokeAt = 0;
 function say(text) { if (!text) return; $("#sayLine").textContent = "🤖 " + text; log("say", { text }); if (settings.voice) speak(text, { priority: true }); }
 function cue(move) {
   const m = MOVES[move]; if (!m || !settings.cues) return;
@@ -139,9 +144,17 @@ function startListening(cont = false) {
   rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = false; rec.continuous = cont; rec.maxAlternatives = 3;
   rec.onresult = (e) => {
     const res = e.results[e.results.length - 1];
-    if (speechSynthesis.speaking) return;
     let cmd = null, heard = res[0].transcript;
     for (let i = 0; i < res.length && !cmd; i++) { cmd = parseCommand(res[i].transcript); if (cmd) heard = res[i].transcript; }
+    // nie słuchaj samego siebie (także echa tuż po wypowiedzi) – ale „stop” działa zawsze
+    const isStop = cmd && cmd.intent === "stop";
+    if (!isStop && (speechSynthesis.speaking || performance.now() - lastSpokeAt < 800)) { log("heard-ignored", { text: heard, why: "echo" }); return; }
+    // w trybie ciągłym rozmowa w pokoju nie może sterować robotem: tylko krótkie komendy (stop – zawsze)
+    const words = heard.trim().split(/\s+/).length;
+    if (cmd && continuous && cmd.intent !== "stop" && words > (settings.maxWords || 5)) {
+      $("#heard").textContent = `„${heard}” (za długie – to chyba rozmowa, nie komenda)`;
+      log("heard-ignored", { text: heard, why: "long", words }); return;
+    }
     $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}` : " (nie rozumiem)");
     log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, conf: +(res[0].confidence || 0).toFixed(2) });
     if (cmd) doCommand(cmd.intent, cmd.arg); else if (!continuous) say("Nie rozumiem.");
@@ -306,6 +319,7 @@ function decide(now) {
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
+    ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
   });
   secN++;
   if (now - secStart > 1000) { fps = (secN * 1000) / (now - secStart); secN = 0; secStart = now; updateStats(); }
@@ -351,12 +365,17 @@ async function startCameraMode() {
 }
 
 /* ---------- tryb z mapą: ARCore ---------- */
+let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode() {
   if (running || arRunning) return;
   if (!(await arSupported())) { say("Ten telefon albo przeglądarka nie obsługuje ARCore."); return; }
   setButtons(true); $("#status").textContent = "Wczytuję detekcję…";
-  try { arDet = await loadModel(settings.det); } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
+  try {
+    arDet = await loadModel(settings.det);
+    if (settings.arDepthModel) { $("#status").textContent = "Wczytuję model głębi…"; arDepth = await loadModel(settings.depth); }
+  } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
+  grabN = 0; modelScale = 1; depthModelN = 0;
   map = loadMap();
   const loaded = !!map;
   if (!map) map = new GridMap();
@@ -368,7 +387,7 @@ async function startArMode() {
   catch (e) { $("#status").textContent = "Nie udało się włączyć ARCore: " + (e.message || e); setButtons(false); try { arDet.free(); } catch {} arDet = null; return; }
   arRunning = true; document.documentElement.classList.add("ar");
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
-  $("#status").textContent = `z mapą · nakładka: ${ar.hasOverlay ? "tak" : "nie"} · głębia ARCore: ${ar.hasDepth ? "tak" : "NIE"} · detekcja: ${arDet.device}`;
+  $("#status").textContent = `z mapą · głębia ARCore: ${ar.hasDepth ? "tak" : "NIE"} · model głębi: ${arDepth ? arDepth.device : "wył."} · detekcja: ${arDet.device}`;
   log("start", { mode: "ar", det: settings.det, overlay: ar.hasOverlay, depth: ar.hasDepth, mapLoaded: loaded, places: Object.keys(map.places) });
   say(loaded ? "Wczytałem mapę. Startuję z bazy." : "Zaczynam nową mapę. Tu jest baza.");
   if (!ar.hasDepth) say("Uwaga: nie mam głębi z ARCore, więc nie widzę przeszkód.");
@@ -382,39 +401,65 @@ function onArFrame(f) {
   if (!detBusy && !mind.busy) {
     const img = f.grabImage(640);
     if (img) {
-      lastImage = img; detBusy = true;
-      detect(arDet, img).then((r) => {
+      lastImage = img; detBusy = true; grabN++;
+      // co 3. klatka także model głębi (gęsta głębia z całego obrazu, uzupełnia dziury ARCore)
+      const withDepth = arDepth && grabN % 3 === 0;
+      let snap = null, arSamples = null, camAt = null;
+      if (withDepth) {
+        snap = f.viewSnapshot(); camAt = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
+        arSamples = [];
+        for (let r = 0; r < 15; r++) for (let c = 0; c < 20; c++) { const u = (c + 0.5) / 20, v = (r + 0.5) / 15; arSamples.push([u, v, f.depthAt(u, v)]); }
+      }
+      detect(arDet, img).then(async (r) => {
         detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
         drawThumb(img, r.boxes);
+        if (withDepth) {
+          const d = await arDepth.predict(img, { colormap: "gray", depthViz: "metric" });
+          depthMs = d.speed.inference;
+          if (d.depth_range && d.depth.length === d.width * d.height * 4) {
+            const sc = depthScale(arSamples, d.depth, d.width, d.height, d.depth_range);
+            if (sc && sc > 0.5 && sc < 2) modelScale = modelScale * 0.8 + sc * 0.2;
+            const bx = boxesNorm(), skip = bx.length ? (u, v) => bx.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2) : null;
+            const pts = unprojectDepthMap(d.depth, d.width, d.height, d.depth_range, snap, { scale: modelScale, skip });
+            mapUpdate(pts, camAt, false);
+            depthModelN++;
+          }
+        }
       }).catch((e) => log("det-error", { err: e.message })).finally(() => { detBusy = false; });
     }
   }
   // ślad przejazdu: miejsce pod robotem jest na pewno wolne
   map.addTrail(f.pose.x, f.pose.z);
+  const boxesNorm = () => lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
   // głębia ARCore -> punkty -> mapa i skan
   if (now - lastDepthAt > 200) {
     lastDepthAt = now;
     // ludzie i koty to ruchome przeszkody: do skanu tak, na stałą mapę nie (inaczej nogi rysują „ściany”)
-    const boxes = lastBoxes.map((b) => ({ x1: b.x1 / srcW - 0.05, x2: b.x2 / srcW + 0.05, y1: b.y1 / srcH - 0.05, y2: b.y2 / srcH + 0.05 }));
+    const boxes = boxesNorm();
     const inBox = (u, v) => boxes.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2);
-    const all = f.sampleDepth(40, 30);
-    const pts = boxes.length ? f.sampleDepth(40, 30, inBox) : all;
+    const all = f.sampleDepth(48, 36);
     if (all && all.length) {
-      const cam = { x: f.pose.x, z: f.pose.z };
+      const cam = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
       const { obst } = classifyPoints(all, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
-      const { floor, near } = classifyPoints(pts, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
-      for (let i = 0; i < floor.length; i += 2) map.addFree(floor[i], floor[i + 1]);
-      for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1]); if (i % 8 === 0) map.carve(f.pose.x, f.pose.z, near[i], near[i + 1]); }
+      mapUpdate(boxes.length ? f.sampleDepth(48, 36, inBox) : all, cam, true);
     }
   }
   if (now - lastDecideAt > 150) { lastDecideAt = now; decide(now); }
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
+// Punkty 3D -> mapa: podłoga i wszystko między kamerą a tym, co widać, jest wolne; bliskie przeszkody – zajęte.
+function mapUpdate(pts, cam, fromAR) {
+  if (!pts || !pts.length || !map) return;
+  const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
+  for (let i = 0; i < floor.length; i += 2) { map.addFree(floor[i], floor[i + 1], 6); map.carve(cam.x, cam.z, floor[i], floor[i + 1], 2); }
+  for (let i = 0; i < near.length; i += 2) { map.addObstacle(near[i], near[i + 1], fromAR ? 12 : 8); if (i % 4 === 0) map.carve(cam.x, cam.z, near[i], near[i + 1], 2); }
+}
+
 function onArEnd() {
   arRunning = false; document.documentElement.classList.remove("ar");
-  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0 });
+  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
   cleanup();
 }
 function drawThumb(img, boxes) {
@@ -437,7 +482,7 @@ async function cleanup() {
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   for (let i = 0; i < 50 && detBusy; i++) await sleep(50);     // poczekaj na trwającą detekcję w AR
-  try { det && det.free(); depth && depth.free(); arDet && arDet.free(); } catch {} det = depth = arDet = null;
+  try { det && det.free(); depth && depth.free(); arDet && arDet.free(); arDepth && arDepth.free(); } catch {} det = depth = arDet = arDepth = null;
   brain.command("stop", performance.now(), sensors.yaw); showMove("stop", "idle", null); sendMotors("stop");
   setButtons(false); $("#status").textContent = "zatrzymany"; log("stop", {});
 }
@@ -455,7 +500,7 @@ function showMove(move, state, sub) {
 }
 function updateStats() {
   $("#stFps").textContent = fps.toFixed(1); $("#stDet").textContent = Math.round(detMs);
-  $("#stDepth").textContent = arRunning ? "AR" : Math.round(depthMs);
+  $("#stDepth").textContent = arRunning && !arDepth ? "AR" : Math.round(depthMs);
   $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
   $("#stTilt").textContent = sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–";
   $("#stYaw").textContent = Math.round(sensors.yaw) + "°";

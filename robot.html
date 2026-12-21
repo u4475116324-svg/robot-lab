@@ -123,7 +123,7 @@
     <summary>Ustawienia</summary>
     <div class="grid2">
       <label>Model detekcji <select id="set-det"></select></label>
-      <label>Model głębi (bez mapy) <select id="set-depth"></select></label>
+      <label>Model głębi <select id="set-depth"></select></label>
       <label>Wysokość kamery (cm) <input type="number" id="set-camHeightCm" step="1" min="3" max="100"></label>
       <label>Kamera (bez mapy) <select id="set-res"><option value="320x240">320×240</option><option value="640x480">640×480</option></select></label>
       <label class="chk"><input type="checkbox" id="set-tiltAuto"> pochylenie z czujnika</label>
@@ -137,6 +137,8 @@
       <label class="chk"><input type="checkbox" id="set-cues"> mów polecenia ruchu</label>
       <label class="chk"><input type="checkbox" id="set-voice"> głos robota</label>
       <label class="chk"><input type="checkbox" id="set-flipY"> obraz z ARCore odwrócony (zmień, jeśli podgląd jest do góry nogami)</label>
+      <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (gęstsza mapa, trochę wolniej)</label>
+      <label>Słuchanie ciągłe: maks. słów w komendzie <input type="number" id="set-maxWords" step="1" min="2" max="12"></label>
     </div>
     <div class="dim" style="margin-top:6px">Zmiana modelu albo kamery działa po ponownym starcie.</div>
   </details>

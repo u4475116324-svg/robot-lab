@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { classifyPoints } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale } from "../js/xr.js";
 import { scanFromPoints } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 t("głębia ARCore: podłoga i ściana 1 m przed robotem", () => {
@@ -12,5 +12,15 @@ t("głębia ARCore: podłoga i ściana 1 m przed robotem", () => {
   assert.ok(r.obst.length / 2 > 50, "przeszkody: " + r.obst.length / 2);
   const s = scanFromPoints(new Float32Array(r.obst), { x: 0, z: 0, heading: 0 }, 1.0);
   assert.ok(Math.abs(s.front - 1) < 0.1, "front=" + s.front.toFixed(2));
+});
+t("model głębi -> punkty w świecie + skala względem ARCore", () => {
+  // kamera w (1, 0.15, 3), patrzy w -z; ściana 2 m przed nią; mapa głębi stała 2 m (szarość 128 w zakresie 1..3)
+  const w = 32, h = 24, gray = new Uint8Array(w * h * 4); for (let i = 0; i < w * h; i++) gray[i * 4] = 128;
+  const m = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 1,0.15,3,1]), P = new Float32Array(16); P[0] = 1.5; P[5] = 1.2;
+  const pts = unprojectDepthMap(gray, w, h, [1, 3], { m, P }, { cols: 8, rows: 6 });
+  assert.equal(pts.length, 8 * 6 * 3);
+  for (let i = 0; i < pts.length; i += 3) assert.ok(Math.abs(pts[i + 2] - (3 - 2.004)) < 0.02, "z=" + pts[i + 2]);
+  const ar = []; for (let k = 0; k < 40; k++) ar.push([Math.random(), Math.random(), 2.4]);
+  assert.ok(Math.abs(depthScale(ar, gray, w, h, [1, 3]) - 1.2) < 0.01, "skala 1.2");
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);
