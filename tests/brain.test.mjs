@@ -1,6 +1,7 @@
 // Testy logiki robota w Node: komendy, skan na syntetycznej scenie, zachowania.
 import assert from "node:assert/strict";
-import { parseIntent, floorScan, Brain, DEFAULTS, CLS } from "../js/brain.js";
+import { parseIntent, parseCommand, floorScan, scanFromPoints, Brain, DEFAULTS, CLS } from "../js/brain.js";
+import { GridMap } from "../js/map.js";
 
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log("ok  ", name); } catch (e) { fails++; console.log("FAIL", name, "\n     ", e.message); } };
@@ -9,7 +10,7 @@ const t = (name, fn) => { try { fn(); console.log("ok  ", name); } catch (e) { f
 t("komendy po polsku", () => {
   const cases = {
     "Chodź do mnie": "come", "chodz tu": "come", "idź szukaj kota": "chase", "Goń kota!": "chase",
-    "szukaj mnie": "find", "gdzie jesteś": "find", "Chowaj się": "hide", "schowaj sie": "hide",
+    "szukaj mnie": "find", "gdzie jesteś": "where", "co widzisz?": "look", "Chowaj się": "hide", "schowaj sie": "hide",
     "STOP": "stop", "stój": "stop", "jedź prosto": "forward", "w lewo": "left", "skręć w prawo": "right",
     "do tyłu": "back", "obróć się": "turn", "stój, kot!": "stop", "dzień dobry": null,
   };
@@ -82,19 +83,19 @@ t("zły kąt pochylenia o 5° nie psuje odległości bardzo", () => {
 /* --- zachowania --- */
 const free = { front: 3, leftFree: 3, rightFree: 3, freestAngle: 0 };
 t("chodź: osoba po prawej -> obrót w prawo, potem prosto, potem Jestem", () => {
-  const b = new Brain(); b.command("come", 0);
+  const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.6, h: 0.3 }], scan: free }, 100).move, "turnRight");
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.05, h: 0.4 }], scan: free }, 200).move, "forward");
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0.0, h: 0.85 }], scan: free }, 300);
   assert.equal(r.move, "stop"); assert.equal(r.say, "Jestem!"); assert.equal(b.state, "idle");
 });
 t("chodź: przeszkoda -> skręt w wolniejszą stronę", () => {
-  const b = new Brain(); b.command("come", 0);
+  const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.3 }], scan: { front: 0.3, leftFree: 0.5, rightFree: 2 } }, 100);
   assert.equal(r.move, "turnRight");
 });
 t("szukaj mnie: obrót, pauza po 45°, znalezienie", () => {
-  const b = new Brain(); b.command("find", 0, 0);
+  const b = new Brain({ confirmHits: 1, useMind: false }); b.command("find", 0, 0);
   assert.equal(b.update({ dets: [], scan: free, yaw: 0 }, 100).move, "turnRight");
   assert.equal(b.update({ dets: [], scan: free, yaw: -50 }, 600).move, "stop");    // 45° -> pauza
   assert.equal(b.update({ dets: [], scan: free, yaw: -50 }, 1000).move, "stop");
@@ -102,7 +103,7 @@ t("szukaj mnie: obrót, pauza po 45°, znalezienie", () => {
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: -0.1, h: 0.3 }], scan: free, yaw: -60 }, 1700).move, "forward");
 });
 t("goń kota: ignoruje ludzi, kot dogoniony", () => {
-  const b = new Brain(); b.command("chase", 0);
+  const b = new Brain({ confirmHits: 1 }); b.command("chase", 0);
   const r1 = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.5 }], scan: free }, 100);
   assert.notEqual(r1.move, "forward", "nie jedzie do człowieka");
   const r2 = b.update({ dets: [{ cls: CLS.cat, cx: 0.0, h: 0.5 }], scan: free }, 200);
@@ -113,13 +114,19 @@ t("goń kota: limit 30 s", () => {
   const r = b.update({ dets: [], scan: free }, 31000);
   assert.equal(r.say, "Kot uciekł.");
 });
-t("chowaj się: odwrót, jazda, schowany przy przeszkodzie", () => {
-  const b = new Brain(); b.command("hide", 0, 0);
+t("chowaj się bez mapy: odwrót, kilka odcinków jazdy, schowany przy przeszkodzie", () => {
+  const b = new Brain({ useMind: false }); b.command("hide", 0, 0);
   assert.match(b.update({ dets: [{ cls: CLS.person, cx: 0.3, h: 0.4 }], scan: free, yaw: 0 }, 100).move, /turn/);
   assert.match(b.update({ dets: [], scan: free, yaw: 130 }, 1500).move, /forward|slow/);
-  const r = b.update({ dets: [], scan: { ...free, front: 0.3 }, yaw: 130 }, 3000);
-  assert.equal(r.say, "Schowany…"); assert.equal(b.state, "hidden");
-  assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.7 }], scan: free }, 4000).say, "Znalazłeś mnie!");
+  let t = 1500, yaw = 130, r;
+  for (let i = 0; i < 400 && b.state === "hide"; i++) {   // symulacja: obroty zmieniają yaw, przeszkoda pojawia się na końcu
+    t += 100; if (r && /turn/.test(r.move)) yaw += 10;
+    const front = b.sub === "final" && t > 20000 ? 0.25 : 3;
+    r = b.update({ dets: [], scan: { ...free, front }, yaw }, t);
+  }
+  assert.equal(b.state, "hidden", "stan=" + b.state + " sub=" + b.sub);
+  assert.ok(t > 12000, "jeździł dłużej niż chwilę: " + t);
+  assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.7 }], scan: free }, t + 100).say, "Znalazłeś mnie!");
 });
 t("ręcznie: w lewo kończy się po 45°", () => {
   const b = new Brain(); b.command("left", 0, 10);
@@ -132,9 +139,131 @@ t("ręcznie: prosto zatrzymuje się przed przeszkodą", () => {
   assert.equal(r.move, "stop"); assert.equal(r.say, "Przeszkoda.");
 });
 t("stop przerywa wszystko", () => {
-  const b = new Brain(); b.command("chase", 0); b.command("stop", 10);
+  const b = new Brain({ confirmHits: 1 }); b.command("chase", 0); b.command("stop", 10);
   assert.equal(b.update({ dets: [{ cls: CLS.cat, cx: 0, h: 0.2 }], scan: free }, 20).move, "stop");
 });
 
+
+/* --- nowe komendy --- */
+t("komendy z miejscem", () => {
+  assert.deepEqual(parseCommand("to jest kuchnia"), { intent: "remember", arg: "kuchnia" });
+  assert.deepEqual(parseCommand("Zapamiętaj to jako kryjówka"), { intent: "remember", arg: "kryjowka" });
+  assert.deepEqual(parseCommand("jedź do kuchni"), { intent: "goto", arg: "kuchni" });
+  assert.deepEqual(parseCommand("wracaj do bazy"), { intent: "goto", arg: "bazy" });
+  assert.equal(parseCommand("jedź do kota").intent, "chase");
+  assert.equal(parseCommand("podjedź do mnie").intent, "come");
+});
+
+/* --- mapa --- */
+function roomMap() {
+  // dwa pokoje 3x3 m rozdzielone ścianą z = -3 z drzwiami w x ∈ [0.5, 1.3]; podłoga znana jako wolna
+  const m = new GridMap(20, 0.05);
+  for (let x = -1.5; x <= 1.5; x += 0.05) for (let z = -6; z <= 1; z += 0.05) m.addFree(x, z, 50);
+  for (let x = -1.5; x <= 1.5; x += 0.025) if (!(x > 0.5 && x < 1.3)) for (let k = 0; k < 4; k++) m.addObstacle(x, -3, 40);
+  for (let z = -6; z <= 1; z += 0.025) { m.addObstacle(-1.55, z, 100); m.addObstacle(1.55, z, 100); }
+  return m;
+}
+t("mapa: trasa przez drzwi", () => {
+  const m = roomMap();
+  const p = m.plan({ x: -1, z: 0 }, { x: -1, z: -5 });
+  assert.ok(p && p.length >= 3, "jest trasa");
+  assert.ok(p.some((q) => Math.abs(q.z + 3) < 0.4 && q.x > 0.4 && q.x < 1.4), "przechodzi przez drzwi: " + JSON.stringify(p));
+});
+t("mapa: nazwy miejsc z odmianą", () => {
+  const m = new GridMap(); m.setPlace("kuchnia", 1, 1); m.setPlace("baza", 0, 0); m.setPlace("sypialnia", 3, 3);
+  assert.equal(m.findPlace("kuchni").name, "kuchnia");
+  assert.equal(m.findPlace("bazy").name, "baza");
+  assert.equal(m.findPlace("sypialni").name, "sypialnia");
+  assert.equal(m.findPlace("łazienki"), null);
+  const back = GridMap.fromJSON(JSON.parse(JSON.stringify(m.toJSON())));
+  assert.equal(back.findPlace("kuchni").x, 1);
+});
+t("mapa: granica niezbadanego terenu", () => {
+  const m = new GridMap(); for (let x = -1; x <= 1; x += 0.05) for (let z = -1; z <= 1; z += 0.05) m.addFree(x, z, 50);
+  const f = m.frontiers({ x: 0, z: 0 }, { minDist: 0.5 });
+  assert.ok(f.length > 0 && f.every((p) => Math.max(Math.abs(p.x), Math.abs(p.z)) > 0.6), "na skraju");
+});
+
+/* --- jazda po mapie (symulacja ruchu) --- */
+function simulate(b, pose, steps, { dets = () => [], scanFn = () => free, mind = null } = {}) {
+  let t = 0, r, says = [];
+  for (let i = 0; i < steps; i++) {
+    t += 200;
+    r = b.update({ dets: dets(pose), scan: scanFn(pose), yaw: -pose.heading * 180 / Math.PI, pose: { ...pose } }, t);
+    if (r.say) says.push(r.say);
+    if (r.need && !r.need.waiting && mind) setTimeout0(() => b.setMindResult(mind(pose)));
+    flushTimers();
+    const m = r.move, sp = { forward: 0.06, slow: 0.04, forwardLeft: 0.04, forwardRight: 0.04 }[m] || 0;
+    if (/Left/.test(m)) pose.heading -= m === "turnLeft" ? 0.2 : 0.06;
+    if (/Right/.test(m)) pose.heading += m === "turnRight" ? 0.2 : 0.06;
+    pose.x += Math.sin(pose.heading) * sp; pose.z -= Math.cos(pose.heading) * sp;
+    if (b.state === "idle" || b.state === "hidden") break;
+  }
+  return { t, says, r };
+}
+let timers = []; const setTimeout0 = (f) => timers.push(f); const flushTimers = () => { const q = timers; timers = []; q.forEach((f) => f()); };
+
+t("jedź do kuchni w drugim pokoju", () => {
+  const m = roomMap(); m.setPlace("kuchnia", -1, -5);
+  const b = new Brain({}, m), pose = { x: -1, z: 0, heading: 0 };
+  b.goto(m.findPlace("kuchni"), 0, 0);
+  const { says } = simulate(b, pose, 1500);
+  assert.ok(Math.hypot(pose.x + 1, pose.z + 5) < 0.5, `dojechał? pose=${pose.x.toFixed(2)},${pose.z.toFixed(2)}`);
+  assert.ok(says.includes("Jestem: kuchnia."), says.join(" | "));
+});
+t("szukaj mnie po mieszkaniu: sprawdza drugi pokój i znajduje", () => {
+  const m = roomMap(); m.setPlace("salon", 0, 0); m.setPlace("sypialnia", -0.5, -5);
+  const b = new Brain({ useMind: false }, m), pose = { x: 0, z: 0, heading: 0 };
+  b.command("find", 0, 0);
+  const person = { x: -1, z: -5.6 };
+  const dets = (p) => { // osoba widoczna, gdy jest w tym samym pokoju i w polu widzenia
+    if (p.z > -3) return [];
+    const a = Math.atan2(person.x - p.x, -(person.z - p.z)) - p.heading, w = Math.atan2(Math.sin(a), Math.cos(a));
+    const d = Math.hypot(person.x - p.x, person.z - p.z);
+    return Math.abs(w) < 0.45 ? [{ cls: CLS.person, cx: w / 0.45, h: Math.min(1, 0.5 / d) }] : [];
+  };
+  const { says } = simulate(b, pose, 4000, { dets });
+  assert.ok(says.some((s) => /Sprawdzę: sypialnia/.test(s)), says.join(" | "));
+  assert.ok(says.includes("Jestem!"), says.join(" | "));
+});
+t("szukanie pyta VLM po obrocie i skręca tam, gdzie wskazał", () => {
+  const b = new Brain({ useMind: true }), pose = { x: 0, z: 0, heading: 0 };
+  b.command("find", 0, 0);
+  let asked = 0;
+  const { says } = simulate(b, pose, 120, { mind: () => { asked++; return { visible: true, direction: "left" }; } });
+  assert.ok(asked >= 1, "zapytał VLM");
+  assert.ok(says.includes("Hmm… popatrzę uważniej."), says.join(" | "));
+});
+t("chowaj się z mapą: ucieka do innego pokoju", () => {
+  const m = roomMap(); m.setPlace("salon", 0, 0); m.setPlace("sypialnia", -0.5, -5);
+  const b = new Brain({ useMind: false }, m), pose = { x: 0, z: 0, heading: 0 };
+  b.command("hide", 0, 0);
+  const { says } = simulate(b, pose, 3000, { scanFn: (p) => ({ ...free, front: p.z < -4.8 ? 0.25 : 3 }) });
+  assert.ok(says.some((s) => /Uciekam: sypialnia/.test(s)), says.join(" | "));
+  assert.ok(pose.z < -3.5, "jest w drugim pokoju: z=" + pose.z.toFixed(2));
+  assert.equal(b.state, "hidden");
+});
+t("skan z punktów 3D: przeszkoda na wprost 1 m", () => {
+  const pts = new Float32Array([0, -1, 0.1, -1, -0.1, -1]);
+  const s = scanFromPoints(pts, { x: 0, z: 0, heading: 0 }, 1.0);
+  assert.ok(Math.abs(s.front - 1) < 0.05, "front=" + s.front);
+  const s2 = scanFromPoints(pts, { x: 0, z: 0, heading: Math.PI / 2 }, 1.0);
+  assert.equal(s2.front, Infinity, "po obrocie w prawo nie widzi");
+});
+
+t("pojedyncza pomyłka detekcji nie uruchamia pościgu", () => {
+  const b = new Brain({ useMind: false }); b.command("chase", 0);
+  const r1 = b.update({ dets: [{ cls: CLS.cat, cx: 0, h: 0.3 }], scan: free }, 100);
+  assert.notEqual(r1.sub, "approach", "po jednej klatce jeszcze nie jedzie do „kota”");
+  b.update({ dets: [{ cls: CLS.cat, cx: 0, h: 0.3 }], scan: free }, 300);
+  const r3 = b.update({ dets: [{ cls: CLS.cat, cx: 0, h: 0.3 }], scan: free }, 500);
+  assert.equal(r3.sub, "approach", "po trzech klatkach – tak");
+});
+t("trzyma się tego samego celu (numer śledzenia)", () => {
+  const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
+  b.update({ dets: [{ cls: CLS.person, id: 7, cx: 0.5, h: 0.3 }], scan: free }, 100);
+  const r = b.update({ dets: [{ cls: CLS.person, id: 7, cx: 0.5, h: 0.3 }, { cls: CLS.person, id: 9, cx: -0.6, h: 0.5 }], scan: free }, 200);
+  assert.equal(r.move, "turnRight", "nadal skręca do osoby nr 7, choć nr 9 jest większa");
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

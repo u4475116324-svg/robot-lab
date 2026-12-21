@@ -1,0 +1,126 @@
+// Sesja ARCore (WebXR): pozycja telefonu, obraz z kamery do YOLO/VLM, głębia ARCore jako punkty 3D.
+
+export async function arSupported() {
+  try { return !!navigator.xr && (await navigator.xr.isSessionSupported("immersive-ar")); } catch { return false; }
+}
+
+export class ARSession {
+  // root: element z interfejsem pokazywany na obrazie AR; onFrame(api) wołane co klatkę
+  constructor({ root, onFrame, onEnd }) { this.root = root; this.onFrame = onFrame; this.onEnd = onEnd; this.flipY = true; }
+
+  async start() {
+    const s = await navigator.xr.requestSession("immersive-ar", {
+      requiredFeatures: ["local", "camera-access"],
+      optionalFeatures: ["depth-sensing", "dom-overlay"],
+      domOverlay: { root: this.root },
+      depthSensing: { usagePreference: ["cpu-optimized"], dataFormatPreference: ["luminance-alpha", "float32"] },
+    });
+    this.session = s;
+    this.hasOverlay = !!s.domOverlayState;
+    this.hasDepth = !!s.depthUsage;
+    const canvas = document.createElement("canvas");
+    const gl = (this.gl = canvas.getContext("webgl2", { xrCompatible: true, alpha: true }));
+    s.updateRenderState({ baseLayer: new XRWebGLLayer(s, gl) });
+    this.binding = new XRWebGLBinding(s, gl);
+    this.ref = await s.requestReferenceSpace("local");
+    this.initGl();
+    this.frames = 0; this.lost = 0;
+    s.addEventListener("end", () => { this.session = null; this.onEnd && this.onEnd(); });
+    s.requestAnimationFrame((t, f) => this.loop(t, f));
+  }
+  end() { try { this.session && this.session.end(); } catch {} }
+
+  initGl() {
+    const gl = this.gl;
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
+      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+    const p = (this.prog = gl.createProgram());
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, `#version 300 es
+      out vec2 uv; void main(){ vec2 q = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); uv = q; gl_Position = vec4(q*2.0-1.0, 0.0, 1.0); }`));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, `#version 300 es
+      precision mediump float; in vec2 uv; uniform sampler2D tex; uniform int flipY; out vec4 o;
+      void main(){ vec2 t = flipY == 1 ? vec2(uv.x, 1.0 - uv.y) : uv; o = texture(tex, t); }`));
+    gl.linkProgram(p);
+    this.locTex = gl.getUniformLocation(p, "tex"); this.locFlip = gl.getUniformLocation(p, "flipY");
+    this.vao = gl.createVertexArray();
+    this.fbo = null; this.ow = 0; this.oh = 0;
+  }
+  ensureFbo(cw, ch, maxSide) {
+    const gl = this.gl, sc = Math.min(1, maxSide / Math.max(cw, ch));
+    const w = Math.round(cw * sc), h = Math.round(ch * sc);
+    if (w === this.ow && h === this.oh) return;
+    this.ow = w; this.oh = h; this.pixels = new Uint8ClampedArray(w * h * 4);
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    this.fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  }
+
+  loop(t, frame) {
+    const s = this.session; if (!s) return;
+    s.requestAnimationFrame((t2, f2) => this.loop(t2, f2));
+    this.frames++;
+    const gl = this.gl, pose = frame.getViewerPose(this.ref);
+    const lost = !pose || pose.emulatedPosition;
+    if (lost) this.lost++;
+    let api = { t, lost, pose: null, grabImage: () => null, sampleDepth: () => null, hfov: 1.0 };
+    if (pose) {
+      const view = pose.views[0], m = view.transform.matrix, P = view.projectionMatrix;
+      const fx = -m[8], fz = -m[10];
+      api.pose = { x: m[12], y: m[13], z: m[14], heading: Math.atan2(fx, -fz) };
+      api.hfov = 2 * Math.atan(1 / P[0]);
+      api.grabImage = (maxSide = 640) => {
+        if (!view.camera) return null;
+        const tex = this.binding.getCameraImage(view.camera);
+        this.ensureFbo(view.camera.width, view.camera.height, maxSide);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo); gl.viewport(0, 0, this.ow, this.oh);
+        gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.uniform1i(this.locTex, 0); gl.uniform1i(this.locFlip, this.flipY ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, this.ow, this.oh, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+        return new ImageData(new Uint8ClampedArray(this.pixels), this.ow, this.oh);
+      };
+      // Głębia ARCore -> punkty 3D w świecie [x, y, z, ...] z siatki cols x rows
+      api.sampleDepth = (cols = 40, rows = 30) => {
+        if (!this.hasDepth) return null;
+        let di; try { di = frame.getDepthInformation(view); } catch { return null; }
+        if (!di) return null;
+        const out = new Float32Array(cols * rows * 3); let k = 0;
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+          const u = (c + 0.5) / cols, v = (r + 0.5) / rows;
+          let d; try { d = di.getDepthInMeters(u, v); } catch { d = 0; }
+          if (!(d > 0.1 && d < 8)) continue;
+          const xn = 2 * u - 1, yn = 1 - 2 * v;
+          const xv = ((xn - P[8]) / P[0]) * d, yv = ((yn - P[9]) / P[5]) * d, zv = -d;
+          out[k++] = m[0] * xv + m[4] * yv + m[8] * zv + m[12];
+          out[k++] = m[1] * xv + m[5] * yv + m[9] * zv + m[13];
+          out[k++] = m[2] * xv + m[6] * yv + m[10] * zv + m[14];
+        }
+        return out.subarray(0, k);
+      };
+    }
+    try { this.onFrame && this.onFrame(api); } catch (e) { console.error(e); }
+    const bl = s.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bl.framebuffer); gl.viewport(0, 0, bl.framebufferWidth, bl.framebufferHeight);
+    gl.clearColor(lost ? 0.6 : 0, 0, 0, lost ? 0.3 : 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+
+// Podział punktów głębi na podłogę i przeszkody; szacuje wysokość podłogi (histogram).
+export function classifyPoints(pts, camY, state, { camHeight = 0.15, maxH = 0.6 } = {}) {
+  // histogram wysokości poniżej kamery, koszyki 2 cm
+  const bins = new Uint16Array(40);
+  for (let i = 1; i < pts.length; i += 3) { const dy = camY - pts[i]; if (dy > 0.02 && dy < 0.8) bins[Math.min(39, Math.floor(dy / 0.02))]++; }
+  let best = -1, bestN = 0; for (let b = 0; b < 40; b++) if (bins[b] > bestN) { bestN = bins[b]; best = b; }
+  const measured = best >= 0 && bestN > 15 ? camY - (best + 0.5) * 0.02 : camY - camHeight;
+  state.floorY = state.floorY == null ? measured : state.floorY * 0.9 + measured * 0.1;
+  const floor = [], obst = [];
+  for (let i = 0; i < pts.length; i += 3) {
+    const h = pts[i + 1] - state.floorY;
+    if (Math.abs(h) < 0.04) floor.push(pts[i], pts[i + 2]);
+    else if (h > 0.05 && h < maxH) obst.push(pts[i], pts[i + 2]);
+  }
+  return { floor, obst, floorY: state.floorY };
+}

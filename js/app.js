@@ -1,22 +1,26 @@
-// Robot v0.4: telefon jako mózg, człowiek (na razie) jako silniki.
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseIntent, floorScan } from "./brain.js";
+// Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
+// Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
+// Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js";
+import { GridMap } from "./map.js";
+import { ARSession, arSupported, classifyPoints } from "./xr.js";
+import { Mind, toBrainResult, sayPolish } from "./mind.js";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.4.1";
+const VERSION = "0.5";
 
-// stan współdzielony (zadeklarowany na początku, bo używają go wszystkie części)
+// stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
 const logBuf = [];
 const t0 = performance.now();
 
-/* ---------- błędy na ekranie ---------- */
-const errors = [];
+/* ---------- błędy ---------- */
 function showErr(msg) {
   const box = $("#errBox"); box.hidden = false;
-  box.textContent += (box.textContent ? "\n" : "") + "Błąd: " + msg; errors.push(String(msg)); log("error", { msg: String(msg) });
+  box.textContent += (box.textContent ? "\n" : "") + "Błąd: " + msg; log("error", { msg: String(msg) });
 }
 window.addEventListener("error", (e) => showErr(e.message || e));
 window.addEventListener("unhandledrejection", (e) => showErr((e.reason && (e.reason.message || e.reason)) || "nieznany"));
@@ -26,14 +30,17 @@ const SETTINGS_KEY = "robot-settings-v1";
 const settings = Object.assign({
   camHeightCm: 15, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
-  cues: true, voice: true, det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
+  confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
+  det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
+  useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
-  ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"],
+  ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"],
+  ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
+  ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -42,6 +49,7 @@ function bindSettings() {
     el.onchange = () => {
       settings[key] = type === "checkbox" ? el.checked : type === "number" ? Number(el.value) : el.value;
       saveSettings(); applyBrainConfig();
+      if (key === "flipY" && ar) ar.flipY = settings.flipY;
     };
   }
 }
@@ -51,75 +59,58 @@ function brainConfig() {
     tiltDeg: settings.tiltAuto && sensors.tiltDeg != null ? sensors.tiltDeg : settings.tiltDeg,
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
+    confirmHits: settings.confirmHits, useMind: settings.useMind,
   };
 }
 const brain = new Brain(brainConfig());
 function applyBrainConfig() { brain.setConfig(brainConfig()); }
 
 /* ---------- log ---------- */
-function log(type, data) {
-  logBuf.push({ t: Math.round(performance.now() - t0), type, ...data });
-  if (logBuf.length > 30000) logBuf.splice(0, 5000);
-}
+function log(type, data) { logBuf.push({ t: Math.round(performance.now() - t0), type, ...data }); if (logBuf.length > 30000) logBuf.splice(0, 5000); }
 function downloadLog() {
-  const blob = new Blob([JSON.stringify({ version: VERSION, ua: navigator.userAgent, settings, events: logBuf })], { type: "application/json" });
+  const safe = { ...settings, mindKey: settings.mindKey ? "***" : "" };
+  const blob = new Blob([JSON.stringify({ version: VERSION, ua: navigator.userAgent, settings: safe, events: logBuf, map: map ? map.toJSON() : null })], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = `robot-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-/* ---------- czujniki: obrót (żyroskop) i pochylenie (grawitacja) ---------- */
+/* ---------- czujniki (tryb bez mapy; w ARCore obrót bierzemy z pozycji) ---------- */
 function startSensors() {
-  // 1) Generic Sensor API (Gyroscope + GravitySensor). Chrome potrafi odmówić (NotAllowedError) –
-  // 2) wtedy przechodzimy na zdarzenie devicemotion, które działa bez pytania.
   let gotGyro = false, gotGrav = false;
-  const setUp = (v) => {
-    const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n);
-    sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI;
-  };
+  const setUp = (v) => { const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n); sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI; };
   try {
     const Grav = window.GravitySensor || window.Accelerometer;
     if (Grav) {
       const g = new Grav({ frequency: 30 }); let lp = null;
-      g.addEventListener("reading", () => {
-        let v = [g.x, g.y, g.z];
-        if (!window.GravitySensor) { lp = lp ? lp.map((x, i) => x * 0.9 + v[i] * 0.1) : v; v = lp; }
-        gotGrav = true; setUp(v);
-      });
-      g.addEventListener("error", (e) => log("sensor-error", { what: "gravity", err: e.error.name }));
-      g.start();
+      g.addEventListener("reading", () => { let v = [g.x, g.y, g.z]; if (!window.GravitySensor) { lp = lp ? lp.map((x, i) => x * 0.9 + v[i] * 0.1) : v; v = lp; } gotGrav = true; setUp(v); });
+      g.addEventListener("error", (e) => log("sensor-error", { what: "gravity", err: e.error.name })); g.start();
     }
   } catch (e) { log("sensor-error", { what: "gravity", err: e.message }); }
   try {
     if (window.Gyroscope) {
-      const gy = new Gyroscope({ frequency: 60 }); let last = null, n = 0, tS = performance.now();
-      gy.addEventListener("reading", () => {
-        const t = gy.timestamp;
-        if (last != null) { const dt = (t - last) / 1000, u = sensors.up; sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI; }
-        last = t; n++; gotGyro = true; sensors.gyroHz = (n * 1000) / (performance.now() - tS); sensors.source = "żyroskop";
-      });
-      gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name }));
-      gy.start();
+      const gy = new Gyroscope({ frequency: 60 }); let last = null;
+      gy.addEventListener("reading", () => { const t = gy.timestamp;
+        if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up; sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI; }
+        last = t; gotGyro = true; sensors.source = "żyroskop"; });
+      gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name })); gy.start();
     }
   } catch (e) { log("sensor-error", { what: "gyro", err: e.message }); }
-  // zapas: devicemotion (prędkość obrotu w °/s i przyspieszenie z grawitacją)
   let lastT = null, lp2 = null;
   window.addEventListener("devicemotion", (e) => {
     const a = e.accelerationIncludingGravity, r = e.rotationRate;
     if (!gotGrav && a && a.x != null) { const v = [a.x, a.y, a.z]; lp2 = lp2 ? lp2.map((x, i) => x * 0.9 + v[i] * 0.1) : v; setUp(lp2); }
     const now = performance.now();
-    if (!gotGyro && r && r.alpha != null && lastT != null) {
+    if (!gotGyro && !arRunning && r && r.alpha != null && lastT != null) {
       const dt = Math.min(0.2, (now - lastT) / 1000), u = sensors.up;
-      // alpha = wokół osi z, beta = wokół x, gamma = wokół y (°/s)
-      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt;
-      sensors.source = "devicemotion";
+      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt; sensors.source = "devicemotion";
     }
     lastT = now;
   });
   setTimeout(() => log("sensors", { source: sensors.source, gyro: gotGyro, gravity: gotGrav, tilt: sensors.tiltDeg }), 2000);
 }
 
-/* ---------- głos robota i polecenia dla człowieka ---------- */
+/* ---------- głos robota ---------- */
 let plVoice = null, lastCueAt = 0, lastCue = "";
 function loadVoice() {
   const pick = () => { plVoice = speechSynthesis.getVoices().find((v) => (v.lang || "").toLowerCase().startsWith("pl")) || null; };
@@ -131,16 +122,11 @@ function speak(text, { priority = false } = {}) {
   const u = new SpeechSynthesisUtterance(text); u.lang = "pl-PL"; if (plVoice) u.voice = plVoice; u.rate = 1.1;
   speechSynthesis.speak(u);
 }
-function say(text) {           // zdanie robota
-  if (!text) return;
-  $("#sayLine").textContent = "🤖 " + text; log("say", { text });
-  if (settings.voice) speak(text, { priority: true });
-}
-function cue(move) {           // krótkie polecenie ruchu dla człowieka
+function say(text) { if (!text) return; $("#sayLine").textContent = "🤖 " + text; log("say", { text }); if (settings.voice) speak(text, { priority: true }); }
+function cue(move) {
   const m = MOVES[move]; if (!m || !settings.cues) return;
   const now = performance.now();
-  if (m.cue === lastCue && now - lastCueAt < 4000) return;
-  if (now - lastCueAt < 900) return;
+  if ((m.cue === lastCue && now - lastCueAt < 4000) || now - lastCueAt < 900) return;
   lastCue = m.cue; lastCueAt = now; speak(m.cue);
 }
 
@@ -149,17 +135,16 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, continuous = false;
 function startListening(cont = false) {
   if (!SR) { say("Nie mam rozpoznawania mowy w tej przeglądarce."); return; }
-  continuous = cont;
-  if (listening) return;
+  continuous = cont; if (listening) return;
   rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = false; rec.continuous = cont; rec.maxAlternatives = 3;
   rec.onresult = (e) => {
     const res = e.results[e.results.length - 1];
-    if (speechSynthesis.speaking) return;                       // nie słuchaj samego siebie
-    let intent = null, heard = res[0].transcript;
-    for (let i = 0; i < res.length && !intent; i++) { intent = parseIntent(res[i].transcript); if (intent) heard = res[i].transcript; }
-    $("#heard").textContent = `„${heard}”` + (intent ? ` → ${intent}` : " (nie rozumiem)");
-    log("heard", { text: heard, intent, conf: +(res[0].confidence || 0).toFixed(2) });
-    if (intent) doCommand(intent); else if (!continuous) say("Nie rozumiem.");
+    if (speechSynthesis.speaking) return;
+    let cmd = null, heard = res[0].transcript;
+    for (let i = 0; i < res.length && !cmd; i++) { cmd = parseCommand(res[i].transcript); if (cmd) heard = res[i].transcript; }
+    $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}` : " (nie rozumiem)");
+    log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, conf: +(res[0].confidence || 0).toFixed(2) });
+    if (cmd) doCommand(cmd.intent, cmd.arg); else if (!continuous) say("Nie rozumiem.");
   };
   rec.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") log("sr-error", { err: e.error }); };
   rec.onend = () => { listening = false; updateMicUi(); if (continuous) setTimeout(() => startListening(true), 250); };
@@ -172,11 +157,94 @@ function updateMicUi() {
   $("#btnMic").classList.toggle("on", listening);
 }
 
+/* ---------- mapa ---------- */
+const MAP_KEY = "robot-map-v1";
+let map = null;
+function loadMap() {
+  try { const o = JSON.parse(localStorage.getItem(MAP_KEY) || "null"); if (o) return GridMap.fromJSON(o); } catch (e) { log("map-error", { err: e.message }); }
+  return null;
+}
+function saveMap() { if (map) try { localStorage.setItem(MAP_KEY, JSON.stringify(map.toJSON())); } catch (e) { log("map-error", { err: e.message }); } }
+function clearMap() {
+  localStorage.removeItem(MAP_KEY); map = new GridMap(); map.setPlace("baza", 0, 0);
+  brain.setMap(arRunning ? map : null); say("Wyczyściłem mapę.");
+}
+
+/* ---------- umysł (VLM) ---------- */
+const mind = new Mind({ onStatus: (t) => ($("#mindState").textContent = t) });
+async function ensureMind() {
+  if (!settings.useMind) return false;
+  if (settings.mindBackend === "openai") { mind.configureRemote({ url: settings.mindUrl, key: settings.mindKey, model: settings.mindRemoteModel }); return mind.ready; }
+  if (!mind.ready) {
+    try { await mind.loadLocal(settings.mindModel); }
+    catch (e) { $("#mindState").textContent = "umysł: " + e.message.slice(0, 160); log("mind-error", { err: e.message }); return false; }
+  }
+  return true;
+}
+let lastImage = null;   // ostatnia klatka z AR (ImageData)
+function frameCanvas() {
+  const size = Number(settings.mindSize) || 256, c = $("#mindFrame");
+  const src = lastImage && arRunning ? lastImage : null;
+  const w0 = src ? src.width : video.videoWidth, h0 = src ? src.height : video.videoHeight;
+  if (!w0) return null;
+  const sc = size / Math.max(w0, h0), w = Math.max(32, Math.round((w0 * sc) / 32) * 32), h = Math.max(32, Math.round((h0 * sc) / 32) * 32);
+  c.width = w; c.height = h; const ctx = c.getContext("2d");
+  if (src) { const tmp = document.createElement("canvas"); tmp.width = src.width; tmp.height = src.height; tmp.getContext("2d").putImageData(src, 0, 0); ctx.drawImage(tmp, 0, 0, w, h); }
+  else ctx.drawImage(video, 0, 0, w, h);
+  return c;
+}
+let mindPending = false;
+async function runMind(task, { forBrain = false } = {}) {
+  if (mindPending) return null;
+  mindPending = true;
+  try {
+    const ok = await ensureMind();
+    if (!ok) { if (forBrain) brain.setMindResult(null); if (!forBrain) say("Mój mądry tryb jeszcze nie działa."); return null; }
+    const c = frameCanvas(); if (!c) { if (forBrain) brain.setMindResult(null); return null; }
+    const r = await mind.ask(task, c);
+    log("mind", { task, ms: r.ms, text: r.text.slice(0, 200) });
+    $("#mindState").textContent = `umysł (${(r.ms / 1000).toFixed(1)} s): ${r.text.slice(0, 100)}`;
+    if (forBrain) brain.setMindResult(toBrainResult(task, r.json));
+    say(sayPolish(task, r.json));
+    return r;
+  } catch (e) {
+    log("mind-error", { err: e.message }); $("#mindState").textContent = "umysł: " + e.message;
+    if (forBrain) brain.setMindResult(null); return null;
+  } finally { mindPending = false; }
+}
+
 /* ---------- komendy ---------- */
-function doCommand(intent) {
-  const reply = brain.command(intent, performance.now(), sensors.yaw);
-  log("command", { intent });
-  say(reply);
+function currentPose() { return arRunning && lastPose ? lastPose : null; }
+function doCommand(intent, arg) {
+  log("command", { intent, arg });
+  const now = performance.now(), pose = currentPose();
+  switch (intent) {
+    case "remember": {
+      if (!pose || !map) return say("Żeby zapamiętać miejsce, włącz tryb z mapą.");
+      const name = String(arg || "").trim(); if (!name) return say("Jak nazwać to miejsce?");
+      map.setPlace(name, pose.x, pose.z); saveMap(); return say(`Zapamiętałem: ${name}.`);
+    }
+    case "goto": {
+      if (!pose || !map) return say("Żeby jeździć do miejsc, włącz tryb z mapą.");
+      const place = map.findPlace(arg || "");
+      if (!place) return say(`Nie znam miejsca: ${arg}.`);
+      return say(brain.goto(place, now, sensors.yaw));
+    }
+    case "where": {
+      if (!pose || !map) return say("Nie mam mapy, więc nie wiem.");
+      const p = map.nearestPlace(pose.x, pose.z);
+      return say(p ? (p.dist < 1.2 ? `Jestem przy: ${p.name}.` : `Jestem ${p.dist.toFixed(1).replace(".", ",")} metra od: ${p.name}.`) : "Nie znam tu jeszcze żadnych miejsc.");
+    }
+    case "look": {
+      brain.command("stop", now, sensors.yaw);
+      if (!settings.useMind) return say("Mądry tryb jest wyłączony.");
+      say("Hmm, popatrzę…"); runMind("describe"); return;
+    }
+    default: {
+      say(brain.command(intent, now, sensors.yaw));
+      if (intent === "stop") { showMove("stop", "idle", null); sendMotors("stop"); }   // stop natychmiast, bez czekania na cykl
+    }
+  }
 }
 
 /* ---------- Pico przez Web Serial (na później) ---------- */
@@ -185,8 +253,7 @@ async function connectPico() {
   if (!("serial" in navigator)) { say("Ta przeglądarka nie ma Web Serial."); return; }
   try {
     const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2e8a }] });
-    await port.open({ baudRate: 115200 });
-    serialWriter = port.writable.getWriter();
+    await port.open({ baudRate: 115200 }); serialWriter = port.writable.getWriter();
     $("#picoState").textContent = "Pico: połączone"; log("pico", { state: "connected" });
   } catch (e) { $("#picoState").textContent = "Pico: " + e.message; }
 }
@@ -197,12 +264,11 @@ function sendMotors(move) {
   serialWriter.write(new TextEncoder().encode(`M ${Math.round(m.l * 100)} ${Math.round(m.r * 100)}\n`)).catch(() => {});
 }
 
-/* ---------- modele i kamera ---------- */
+/* ---------- modele ---------- */
 let YOLO = null;
 async function getYolo() { if (!YOLO) YOLO = (await import("../vendor/ultralytics-yolo/dist/index.js")).YOLO; return YOLO; }
 function timed(p, ms, what) { return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: brak odpowiedzi w ${ms / 1000} s`)), ms))]); }
 async function loadModel(file) { const Y = await getYolo(); return timed(Y.load("models/" + file, { litertWasmUrl: LITERT_WASM }), 120000, "wczytanie " + file); }
-
 let manifest = { det: [], depth: [] };
 async function loadManifest() {
   manifest = await (await fetch("models/manifest.json", { cache: "no-cache" })).json();
@@ -212,86 +278,162 @@ async function loadManifest() {
     if (!manifest[kind].some((v) => v.file === settings[kind])) settings[kind] = manifest[kind][0].file;
   }
 }
+// detekcja ze śledzeniem: obiekty dostają stały numer (id), więc robot trzyma się tego samego celu
+let trackOk = true;
+async function detect(model, img) {
+  const opts = { conf: settings.conf, classes: [CLS.person, CLS.cat] };
+  if (trackOk && model.track) {
+    try { return await model.track(img, { ...opts, tracker: "bytetrack.yaml" }); }
+    catch (e) { trackOk = false; log("track-error", { err: e.message }); }
+  }
+  return model.predict(img, opts);
+}
+const toDets = (boxes, W, H) => boxes.map((b) => ({ cls: b.cls, id: b.id, conf: b.conf, cx: ((b.x1 + b.x2) / 2 / W) * 2 - 1, h: (b.y2 - b.y1) / H }));
 
+/* ---------- wspólny krok decyzji ---------- */
+let lastDets = [], lastBoxes = [], srcW = 1, srcH = 1, lastScan = null, lastScanAt = 0, lastPose = null;
+let fps = 0, detMs = 0, depthMs = 0, secN = 0, secStart = performance.now(), lastRes = null;
+function decide(now) {
+  const scan = now - lastScanAt < 1500 ? lastScan : null;
+  const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  lastRes = res;
+  if (res.say) say(res.say);
+  if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
+  showMove(res.move, res.state, res.sub);
+  cue(res.move); sendMotors(res.move);
+  log("cycle", {
+    state: res.state, sub: res.sub, move: res.move, front: scan ? +scan.front.toFixed(2) : null,
+    dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null]), yaw: +sensors.yaw.toFixed(1),
+    pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
+    tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
+  });
+  secN++;
+  if (now - secStart > 1000) { fps = (secN * 1000) / (now - secStart); secN = 0; secStart = now; updateStats(); }
+}
+
+/* ---------- tryb bez mapy: kamera + model głębi ---------- */
 const video = $("#cam");
-let stream = null;
+let stream = null, running = false, wakeLock = null, det = null, depth = null;
 async function startCamera() {
   const [w, h] = settings.res.split("x").map(Number);
   stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: w }, height: { ideal: h } }, audio: false });
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
-
-/* ---------- główna pętla ---------- */
-let running = false, wakeLock = null, det = null, depth = null;
-let lastScan = null, lastScanAt = 0, lastDets = [], lastBoxes = [], srcW = 1, srcH = 1;
-let fps = 0, detMs = 0, depthMs = 0;
-
-async function startRobot() {
-  if (running) return;
-  $("#btnStart").disabled = true; $("#status").textContent = "Wczytuję modele…";
-  try {
-    det = await loadModel(settings.det);
-    depth = await loadModel(settings.depth);
-    $("#status").textContent = "Uruchamiam kamerę…";
-    await startCamera();
-  } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); $("#btnStart").disabled = false; return; }
-  startSensors();
+async function startCameraMode() {
+  if (running || arRunning) return;
+  setButtons(true); $("#status").textContent = "Wczytuję modele…";
+  try { det = await loadModel(settings.det); depth = await loadModel(settings.depth); $("#status").textContent = "Uruchamiam kamerę…"; await startCamera(); }
+  catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
-  running = true; $("#btnStop").disabled = false;
-  $("#status").textContent = `detekcja: ${det.device}, głębia: ${depth.device}`;
-  log("start", { det: settings.det, depth: settings.depth, detDevice: det.device, depthDevice: depth.device, cam: `${video.videoWidth}x${video.videoHeight}` });
-  say("Cześć! Jestem gotowy.");
-  drawLoop();
-  let cycle = 0, secStart = performance.now(), secN = 0;
+  running = true; brain.setMap(null); trackOk = true;
+  $("#status").textContent = `bez mapy · detekcja: ${det.device}, głębia: ${depth.device}`;
+  log("start", { mode: "camera", det: settings.det, depth: settings.depth, cam: `${video.videoWidth}x${video.videoHeight}` });
+  say("Cześć! Jestem gotowy."); drawLoop();
+  if (settings.useMind) ensureMind();
+  let cycle = 0;
   while (running) {
-    const tc = performance.now();
-    let bmp;
-    try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
+    let bmp; try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
     try {
-      const r = await det.predict(bmp, { conf: settings.conf, classes: [CLS.person, CLS.cat] });
-      detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height;
-      lastBoxes = r.boxes;
-      lastDets = r.boxes.map((b) => ({ cls: b.cls, conf: b.conf, cx: ((b.x1 + b.x2) / 2 / srcW) * 2 - 1, h: (b.y2 - b.y1) / srcH }));
-      if (cycle % 2 === 0) {
-        const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" });
-        depthMs = d.speed.inference;
-        if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-          applyBrainConfig();
-          lastScan = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg);
-          lastScanAt = performance.now();
+      if (!mind.busy) {
+        const r = await detect(det, bmp);
+        detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
+        if (cycle % 2 === 0) {
+          const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
+          if (d.depth_range && d.depth.length === d.width * d.height * 4) { applyBrainConfig(); lastScan = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); lastScanAt = performance.now(); }
         }
-      }
-    } catch (e) { showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
-    bmp.close();
-    const now = performance.now();
-    const scan = now - lastScanAt < 1500 ? lastScan : null;
-    const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw }, now);
-    if (res.say) say(res.say);
-    showMove(res.move, res.state, res.sub);
-    cue(res.move);
-    sendMotors(res.move);
-    log("cycle", {
-      state: res.state, sub: res.sub, move: res.move, front: scan ? +scan.front.toFixed(2) : null,
-      dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2)]),
-      yaw: +sensors.yaw.toFixed(1), tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
-      ms: Math.round(now - tc),
-    });
-    cycle++; secN++;
-    if (now - secStart > 1000) { fps = (secN * 1000) / (now - secStart); secN = 0; secStart = now; updateStats(); }
+      } else await sleep(100);   // VLM myśli – oddajemy mu GPU
+    } catch (e) { if (running) showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
+    bmp.close(); decide(performance.now()); cycle++;
     await nextFrame();
   }
-  stopRobot();
+  cleanup();
 }
-function stopRobot() {
+
+/* ---------- tryb z mapą: ARCore ---------- */
+let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
+async function startArMode() {
+  if (running || arRunning) return;
+  if (!(await arSupported())) { say("Ten telefon albo przeglądarka nie obsługuje ARCore."); return; }
+  setButtons(true); $("#status").textContent = "Wczytuję detekcję…";
+  try { arDet = await loadModel(settings.det); } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
+  map = loadMap();
+  const loaded = !!map;
+  if (!map) map = new GridMap();
+  if (!map.places.baza) map.setPlace("baza", 0, 0);
+  brain.setMap(map); floorState = {}; trackOk = true;
+  ar = new ARSession({ root: $("#ui"), onFrame: onArFrame, onEnd: onArEnd });
+  ar.flipY = settings.flipY;
+  try { await ar.start(); }
+  catch (e) { $("#status").textContent = "Nie udało się włączyć ARCore: " + (e.message || e); setButtons(false); try { arDet.free(); } catch {} arDet = null; return; }
+  arRunning = true; document.documentElement.classList.add("ar");
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+  $("#status").textContent = `z mapą · nakładka: ${ar.hasOverlay ? "tak" : "nie"} · głębia ARCore: ${ar.hasDepth ? "tak" : "NIE"} · detekcja: ${arDet.device}`;
+  log("start", { mode: "ar", det: settings.det, overlay: ar.hasOverlay, depth: ar.hasDepth, mapLoaded: loaded, places: Object.keys(map.places) });
+  say(loaded ? "Wczytałem mapę. Startuję z bazy." : "Zaczynam nową mapę. Tu jest baza.");
+  if (!ar.hasDepth) say("Uwaga: nie mam głębi z ARCore, więc nie widzę przeszkód.");
+  if (settings.useMind) ensureMind();
+}
+function onArFrame(f) {
+  const now = performance.now();
+  if (!f.pose) return;
+  lastPose = f.pose; sensors.yaw = (-f.pose.heading * 180) / Math.PI;
+  // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
+  if (!detBusy && !mind.busy) {
+    const img = f.grabImage(640);
+    if (img) {
+      lastImage = img; detBusy = true;
+      detect(arDet, img).then((r) => {
+        detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
+        drawThumb(img, r.boxes);
+      }).catch((e) => log("det-error", { err: e.message })).finally(() => { detBusy = false; });
+    }
+  }
+  // głębia ARCore -> punkty -> mapa i skan
+  if (now - lastDepthAt > 200) {
+    lastDepthAt = now;
+    const pts = f.sampleDepth(40, 30);
+    if (pts && pts.length) {
+      const { floor, obst } = classifyPoints(pts, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100 });
+      for (let i = 0; i < floor.length; i += 2) map.addFree(floor[i], floor[i + 1]);
+      for (let i = 0; i < obst.length; i += 2) { map.addObstacle(obst[i], obst[i + 1]); if (i % 8 === 0) map.carve(f.pose.x, f.pose.z, obst[i], obst[i + 1]); }
+      lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
+    }
+  }
+  if (now - lastDecideAt > 150) { lastDecideAt = now; decide(now); }
+  if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
+  if (now - lastSave > 10000) { lastSave = now; saveMap(); }
+}
+function onArEnd() {
+  arRunning = false; document.documentElement.classList.remove("ar");
+  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0 });
+  cleanup();
+}
+function drawThumb(img, boxes) {
+  const c = $("#thumb"); if (c.width !== img.width) { c.width = img.width; c.height = img.height; }
+  const ctx = c.getContext("2d"); ctx.putImageData(img, 0, 0); ctx.lineWidth = 4;
+  for (const b of boxes) { ctx.strokeStyle = b.cls === CLS.person ? "#3ddc84" : "#ffb020"; ctx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1); }
+}
+
+/* ---------- zatrzymanie ---------- */
+// Stop tylko prosi pętlę o zakończenie; modele zwalniamy dopiero, gdy żadne obliczenie już nie trwa
+// (zwolnienie modelu w trakcie predict kończy się błędem „null pointer passed to rust”).
+function stopAll() {
+  if (arRunning && ar) { ar.end(); return; }      // onArEnd -> cleanup
+  if (running) { running = false; return; }       // pętla kamery sama wywoła cleanup
+  cleanup();
+}
+async function cleanup() {
   running = false;
+  saveMap();
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-  try { det && det.free(); depth && depth.free(); } catch {} det = depth = null;
-  showMove("stop", "idle", null); sendMotors("stop");
-  $("#btnStart").disabled = false; $("#btnStop").disabled = true; $("#status").textContent = "zatrzymany";
-  log("stop", {});
+  for (let i = 0; i < 50 && detBusy; i++) await sleep(50);     // poczekaj na trwającą detekcję w AR
+  try { det && det.free(); depth && depth.free(); arDet && arDet.free(); } catch {} det = depth = arDet = null;
+  brain.command("stop", performance.now(), sensors.yaw); showMove("stop", "idle", null); sendMotors("stop");
+  setButtons(false); $("#status").textContent = "zatrzymany"; log("stop", {});
 }
+function setButtons(busy) { $("#btnStart").disabled = busy; $("#btnStartAr").disabled = busy || !arOk; $("#btnStop").disabled = !busy; }
 
 /* ---------- wyświetlanie ---------- */
 let shownMove = null;
@@ -299,22 +441,19 @@ function showMove(move, state, sub) {
   const m = MOVES[move] || MOVES.stop;
   if (move !== shownMove) {
     $("#arrow").textContent = m.arrow; $("#moveLabel").textContent = m.label;
-    $("#moveBox").className = "move " + (move === "stop" ? "stop" : move.startsWith("turn") ? "turn" : "go");
-    shownMove = move;
+    $("#moveBox").className = "move " + (move === "stop" ? "stop" : move.startsWith("turn") ? "turn" : "go"); shownMove = move;
   }
   $("#stateLine").textContent = (STATE_NAMES[state] || state) + (sub ? ` · ${sub}` : "");
 }
 function updateStats() {
-  $("#stFps").textContent = fps.toFixed(1);
-  $("#stDet").textContent = Math.round(detMs);
-  $("#stDepth").textContent = Math.round(depthMs);
+  $("#stFps").textContent = fps.toFixed(1); $("#stDet").textContent = Math.round(detMs);
+  $("#stDepth").textContent = arRunning ? "AR" : Math.round(depthMs);
   $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
   $("#stTilt").textContent = sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–";
-  $("#stYaw").textContent = Math.round(sensors.yaw) + "°"; $("#stYaw").title = sensors.source;
+  $("#stYaw").textContent = Math.round(sensors.yaw) + "°";
 }
 function drawLoop() {
-  const ov = $("#ov"), ctx = ov.getContext("2d");
-  const radar = $("#radar"), rc = radar.getContext("2d");
+  const ov = $("#ov"), ctx = ov.getContext("2d"), radar = $("#radar"), rc = radar.getContext("2d");
   const step = () => {
     if (!running) { ctx.clearRect(0, 0, ov.width, ov.height); return; }
     if (video.videoWidth && ov.width !== video.videoWidth) { ov.width = video.videoWidth; ov.height = video.videoHeight; }
@@ -322,13 +461,11 @@ function drawLoop() {
     const sx = ov.width / srcW, sy = ov.height / srcH;
     ctx.lineWidth = Math.max(2, ov.width / 160); ctx.font = `${Math.max(14, ov.width / 22)}px system-ui`;
     for (const b of lastBoxes) {
-      const col = b.cls === CLS.person ? "#3ddc84" : "#ffb020";
-      ctx.strokeStyle = col; ctx.fillStyle = col;
+      const col = b.cls === CLS.person ? "#3ddc84" : "#ffb020"; ctx.strokeStyle = col; ctx.fillStyle = col;
       ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
-      ctx.fillText(`${b.cls === CLS.person ? "człowiek" : "kot"} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
+      ctx.fillText(`${b.cls === CLS.person ? "człowiek" : "kot"}${b.id != null ? " #" + b.id : ""} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
     }
-    drawRadar(rc, radar.width, radar.height);
-    requestAnimationFrame(step);
+    drawRadar(rc, radar.width, radar.height); requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
@@ -338,32 +475,32 @@ function drawRadar(c, W, H) {
   c.strokeStyle = "#1f242b"; c.fillStyle = "#8a93a0"; c.font = "12px system-ui"; c.lineWidth = 1;
   for (let r = 1; r <= maxR; r++) { c.beginPath(); c.arc(ox, oy, r * s, Math.PI, 2 * Math.PI); c.stroke(); c.fillText(r + " m", ox + 4, oy - r * s + 12); }
   c.strokeStyle = "rgba(255,92,92,.7)"; c.beginPath(); c.arc(ox, oy, brain.cfg.stopDist * s, Math.PI, 2 * Math.PI); c.stroke();
-  const scan = lastScan;
-  if (scan) {
-    const n = scan.rays.length, half = scan.hfov / 2, dA = scan.hfov / (n - 1);
-    for (let i = 0; i < n; i++) {
-      const a = (i / (n - 1)) * 2 * half - half, d = Math.min(scan.rays[i], maxR);
-      const col = scan.rays[i] < brain.cfg.stopDist ? "rgba(255,92,92,.75)" : scan.rays[i] < brain.cfg.slowDist ? "rgba(255,176,32,.6)" : "rgba(77,163,255,.35)";
-      c.fillStyle = col; c.beginPath(); c.moveTo(ox, oy);
-      c.arc(ox, oy, d * s, -Math.PI / 2 + a - dA / 2, -Math.PI / 2 + a + dA / 2); c.closePath(); c.fill();
-    }
-    for (const d of lastDets) {
-      const a = d.cx * half;
-      c.strokeStyle = d.cls === CLS.person ? "#3ddc84" : "#ffb020"; c.lineWidth = 3;
-      c.beginPath(); c.moveTo(ox, oy); c.lineTo(ox + Math.sin(a) * maxR * s, oy - Math.cos(a) * maxR * s); c.stroke();
-    }
+  const scan = lastScan; if (!scan) return;
+  const n = scan.rays.length, half = scan.hfov / 2, dA = scan.hfov / (n - 1);
+  for (let i = 0; i < n; i++) {
+    const a = (i / (n - 1)) * 2 * half - half, d = Math.min(scan.rays[i], maxR);
+    c.fillStyle = scan.rays[i] < brain.cfg.stopDist ? "rgba(255,92,92,.75)" : scan.rays[i] < brain.cfg.slowDist ? "rgba(255,176,32,.6)" : "rgba(77,163,255,.35)";
+    c.beginPath(); c.moveTo(ox, oy); c.arc(ox, oy, d * s, -Math.PI / 2 + a - dA / 2, -Math.PI / 2 + a + dA / 2); c.closePath(); c.fill();
   }
+  for (const d of lastDets) { const a = d.cx * half; c.strokeStyle = d.cls === CLS.person ? "#3ddc84" : "#ffb020"; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(ox, oy); c.lineTo(ox + Math.sin(a) * maxR * s, oy - Math.cos(a) * maxR * s); c.stroke(); }
   c.fillStyle = "#fff"; c.beginPath(); c.arc(ox, oy, 6, 0, 7); c.fill();
 }
 
 /* ---------- start ---------- */
-$("#btnStart").onclick = startRobot;
-$("#btnStop").onclick = () => { running = false; };
+let arOk = false;
+$("#btnStart").onclick = startCameraMode;
+$("#btnStartAr").onclick = startArMode;
+$("#btnStop").onclick = () => stopAll();
 $("#btnMic").onclick = () => (listening ? stopListening() : startListening(false));
 $("#chkCont").onchange = (e) => (e.target.checked ? startListening(true) : stopListening());
 document.querySelectorAll("[data-cmd]").forEach((b) => (b.onclick = () => doCommand(b.dataset.cmd)));
 $("#btnLog").onclick = downloadLog;
 $("#btnPico").onclick = connectPico;
+$("#btnClearMap").onclick = clearMap;
+$("#btnRemember").onclick = () => { const n = prompt("Nazwa miejsca (np. kuchnia, kryjówka):"); if (n) doCommand("remember", n); };
+$("#btnMindLoad").onclick = async () => { if (await ensureMind()) say("Mój mądry tryb jest gotowy."); };
 $("#ver").textContent = "v" + VERSION;
-loadVoice();
+loadVoice(); startSensors();
 loadManifest().then(bindSettings).catch((e) => showErr("manifest: " + e.message));
+arSupported().then((ok) => { arOk = ok; $("#btnStartAr").disabled = !ok; if (!ok) $("#btnStartAr").title = "brak ARCore w tej przeglądarce"; });

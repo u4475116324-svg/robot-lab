@@ -1,6 +1,11 @@
-# Robot Lab (v0.4)
+# Robot Lab (v0.5)
 
-- `robot.html` – **robot**: telefon jako mózg, człowiek jako silniki (komendy głosowe, szukanie, gonienie kota, chowanie się, omijanie przeszkód ze skanu głębi). Logika w `js/brain.js`, interfejs w `js/app.js`.
+- `robot.html` – **robot**: telefon jako mózg, człowiek jako silniki. Dwa tryby: z mapą (ARCore: pozycja, głębia, mapa, miejsca, jazda do pokoi) i bez mapy (kamera + model głębi).
+  - `js/brain.js` – komendy, zachowania (chodź, szukaj po całym mieszkaniu, goń kota, chowaj się, jedź do miejsca), potwierdzanie celu
+  - `js/map.js` – siatka zajętości, trasa A*, granica niezbadanego terenu, miejsca
+  - `js/xr.js` – sesja ARCore (WebXR): pozycja, obraz do YOLO, głębia jako punkty 3D
+  - `js/mind.js` – umysł VLM (LFM2.5-VL na telefonie albo serwer zgodny z OpenAI), krótkie polskie odpowiedzi z szablonów
+  - `tests/` – testy logiki (`node tests/brain.test.mjs` itd.)
 - `lab.html` – testy telefonu (opis niżej) + test YOLO na obrazie z sesji ARCore.
 
 ## Lab testów

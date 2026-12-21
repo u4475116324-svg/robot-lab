@@ -1,165 +1,142 @@
-// Mózg robota: czysta logika bez DOM – rozpoznawanie komend, skan przeszkód z mapy głębi, zachowania.
-// Ten sam plik pójdzie później na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
+// Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
+// Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
 export const DEFAULTS = {
-  camHeight: 0.15,     // m, wysokość kamery nad podłogą
-  tiltDeg: 15,         // pochylenie kamery w górę (nadpisywane z czujnika, jeśli auto)
-  vfovDeg: 65,         // pionowe pole widzenia kamery w pionie telefonu
-  obstacleMaxH: 0.6,   // m, wyżej niż to robotowi nie przeszkadza (blat stołu itp.)
-  stopDist: 0.45,      // m, bliżej – nie jedź prosto
-  slowDist: 0.9,       // m, bliżej – zwolnij
-  rays: 31,            // promieni skanu w poziomym polu widzenia
-  personNear: 0.8,     // wysokość ramki osoby (część kadru) = „jestem przy tobie”
-  catNear: 0.45,       // wysokość ramki kota = „dogoniłem”
-  conf: 0.35,          // próg pewności detekcji
+  camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
+  stopDist: 0.45, slowDist: 0.9, rays: 31,
+  personNear: 0.8, catNear: 0.45, conf: 0.35,
+  useMind: true,          // pytaj VLM, gdy szukanie / chowanie utknie
+  confirmHits: 3,         // tyle wykryć celu w ciągu 1,5 s, zanim robot uzna, że naprawdę go widzi
 };
-
 export const CLS = { person: 0, cat: 15 };
 
 /* ------------------------- komendy głosowe ------------------------- */
 
 export function normalize(text) {
-  return String(text).toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  return String(text).toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-// Kolejność ma znaczenie: stop zawsze wygrywa, „kot” przed „szukaj”.
-const RULES = [
-  ["stop", /\b(stop|stoj|zatrzymaj|czekaj|koniec|dosc|starczy|halt)\b/],
-  ["chase", /\bkot/],
-  ["hide", /(chowaj|schowaj|ukryj|uciekaj)/],
-  ["find", /(szukaj|znajdz|gdzie jestem|gdzie jestes)/],
-  ["come", /(chodz|do mnie|przyjdz|przyjedz|podjedz|tutaj|\btu\b)/],
-  ["turn", /(obroc|odwroc|zawroc|dookola)/],
-  ["back", /(do tylu|cofnij|wstecz|tyl\b)/],
-  ["left", /\blewo\b/],
-  ["right", /\bprawo\b/],
-  ["forward", /(prosto|naprzod|do przodu|jedz\b)/],
-];
-
-export function parseIntent(text) {
+// Zwraca { intent, arg } albo null. Kolejność reguł ma znaczenie.
+export function parseCommand(text) {
   const n = normalize(text);
   if (!n) return null;
-  for (const [intent, re] of RULES) if (re.test(n)) return intent;
+  if (/\b(stop|stoj|zatrzymaj|czekaj|koniec|dosc|starczy|halt)\b/.test(n)) return { intent: "stop" };
+  let m = n.match(/\b(?:to jest|tu jest|tutaj jest|zapamietaj(?: to)?(?: jako)?|nazwij to(?: jako)?)\s+(.+)$/);
+  if (m) return { intent: "remember", arg: m[1].trim() };
+  m = n.match(/\b(?:jedz|idz|pojedz|podjedz|wracaj|wroc|jedziemy|zawiez sie)\s+(?:do|na|w|we)\s+(.+)$/);
+  if (m && !/\bkot/.test(m[1]) && !/\b(mnie|nas)\b/.test(m[1])) return { intent: "goto", arg: m[1].trim() };
+  if (/\bkot/.test(n)) return { intent: "chase" };
+  if (/(co widzisz|co tam jest|co jest przed|rozejrzyj|popatrz|opisz)/.test(n)) return { intent: "look" };
+  if (/(gdzie jestes|gdzie teraz jestes)/.test(n)) return { intent: "where" };
+  if (/(chowaj|schowaj|ukryj|uciekaj)/.test(n)) return { intent: "hide" };
+  if (/(szukaj|znajdz)/.test(n)) return { intent: "find" };
+  if (/(chodz|do mnie|przyjdz|przyjedz|podjedz|tutaj|\btu\b)/.test(n)) return { intent: "come" };
+  if (/(obroc|odwroc|zawroc|dookola)/.test(n)) return { intent: "turn" };
+  if (/(do tylu|cofnij|wstecz|tyl\b)/.test(n)) return { intent: "back" };
+  if (/\blewo\b/.test(n)) return { intent: "left" };
+  if (/\bprawo\b/.test(n)) return { intent: "right" };
+  if (/(prosto|naprzod|do przodu|jedz\b)/.test(n)) return { intent: "forward" };
   return null;
 }
+export const parseIntent = (text) => (parseCommand(text) || {}).intent || null;
 
-/* ------------------------- skan przeszkód ------------------------- */
+/* ------------------------- skan przeszkód z mapy głębi (tryb kamery) ------------------------- */
 
-// gray: RGBA z biblioteki (colormap "gray", depthViz "metric"); wartość szarości liniowo w [min, max] metrów.
-// Zwraca odległość do najbliższej przeszkody (m, w poziomie) dla każdego promienia oraz pomocnicze miary.
+// gray: RGBA (colormap "gray", depthViz "metric"); szarość liniowo w [min, max] metrów.
 export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
-  const [lo, hi] = range;
-  const k = (hi - lo) / 255;
+  const [lo, hi] = range, k = (hi - lo) / 255;
   const th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
-  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360);
-  const cx = w / 2, cy = h / 2;
-  const hfov = 2 * Math.atan(w / 2 / f);
-  const n = cfg.rays;
-  const rays = new Float32Array(n).fill(Infinity);
-  const floorFar = new Float32Array(n);        // najdalsza widoczna podłoga w promieniu
+  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360), cx = w / 2, cy = h / 2;
+  const hfov = 2 * Math.atan(w / 2 / f), n = cfg.rays;
+  const rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n);
   let floorPts = 0, obstPts = 0;
-  for (let v = 0; v < h; v += step) {
-    for (let u = 0; u < w; u += step) {
-      const d = lo + gray[(v * w + u) * 4] * k;   // głębia wzdłuż osi kamery
-      if (!(d > 0.05)) continue;
-      const X = ((u - cx) / f) * d, Y = ((v - cy) / f) * d;
-      const F = d * c + Y * s;                     // do przodu (poziomo)
-      const D = -d * s + Y * c;                    // w dół
-      if (F <= 0.02) continue;
-      const height = cfg.camHeight - D;            // wysokość punktu nad podłogą
-      const dist = Math.hypot(X, F);
-      const tol = Math.max(0.05, 0.06 * dist);     // błąd głębi rośnie z odległością
-      const ang = Math.atan2(X, F);
-      let bin = Math.round(((ang / (hfov / 2) + 1) / 2) * (n - 1));
-      if (bin < 0) bin = 0; else if (bin >= n) bin = n - 1;
-      if (height > tol && height < cfg.obstacleMaxH) {
-        obstPts++;
-        if (dist < rays[bin]) rays[bin] = dist;
-      } else if (Math.abs(height) <= tol) {
-        floorPts++;
-        if (dist > floorFar[bin]) floorFar[bin] = dist;
-      }
-    }
+  for (let v = 0; v < h; v += step) for (let u = 0; u < w; u += step) {
+    const d = lo + gray[(v * w + u) * 4] * k; if (!(d > 0.05)) continue;
+    const X = ((u - cx) / f) * d, Y = ((v - cy) / f) * d;
+    const F = d * c + Y * s, D = -d * s + Y * c; if (F <= 0.02) continue;
+    const height = cfg.camHeight - D, dist = Math.hypot(X, F), tol = Math.max(0.05, 0.06 * dist);
+    let bin = Math.round(((Math.atan2(X, F) / (hfov / 2) + 1) / 2) * (n - 1)); bin = Math.max(0, Math.min(n - 1, bin));
+    if (height > tol && height < cfg.obstacleMaxH) { obstPts++; if (dist < rays[bin]) rays[bin] = dist; }
+    else if (Math.abs(height) <= tol) { floorPts++; if (dist > floorFar[bin]) floorFar[bin] = dist; }
   }
   return summarizeScan(rays, floorFar, hfov, floorPts, obstPts);
 }
 
+// Skan z punktów 3D (tryb ARCore): punkty przeszkód w świecie -> promienie względem robota.
+export function scanFromPoints(obst, pose, hfov, n = DEFAULTS.rays) {
+  const rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n);
+  const fx = Math.sin(pose.heading), fz = -Math.cos(pose.heading), rx = -fz, rz = fx;
+  for (let i = 0; i < obst.length; i += 2) {
+    const dx = obst[i] - pose.x, dz = obst[i + 1] - pose.z;
+    const F = dx * fx + dz * fz, X = dx * rx + dz * rz; if (F <= 0.02) continue;
+    const a = Math.atan2(X, F); if (Math.abs(a) > hfov / 2) continue;
+    const bin = Math.max(0, Math.min(n - 1, Math.round(((a / (hfov / 2) + 1) / 2) * (n - 1))));
+    const d = Math.hypot(X, F); if (d < rays[bin]) rays[bin] = d;
+  }
+  return summarizeScan(rays, floorFar, hfov, 0, obst.length / 2);
+}
+
 export function summarizeScan(rays, floorFar, hfov, floorPts = 0, obstPts = 0) {
-  const n = rays.length;
-  const angOf = (i) => ((i / (n - 1)) * 2 - 1) * (hfov / 2);
-  const cap = (x) => Math.min(x, 3);
+  const n = rays.length, angOf = (i) => ((i / (n - 1)) * 2 - 1) * (hfov / 2), cap = (x) => Math.min(x, 3);
   let front = Infinity, left = 0, right = 0, nl = 0, nr = 0;
   for (let i = 0; i < n; i++) {
     const a = angOf(i);
     if (Math.abs(a) < (15 * Math.PI) / 180) front = Math.min(front, rays[i]);
     if (a < 0) { left += cap(rays[i]); nl++; } else if (a > 0) { right += cap(rays[i]); nr++; }
   }
-  // najbardziej wolny kierunek (średnia z 5 sąsiednich promieni)
   let bestI = Math.floor(n / 2), best = -1;
-  for (let i = 2; i < n - 2; i++) {
-    let sum = 0; for (let j = -2; j <= 2; j++) sum += cap(rays[i + j]);
-    if (sum > best) { best = sum; bestI = i; }
-  }
-  return {
-    rays, floorFar, hfov, front,
-    leftFree: nl ? left / nl : 0, rightFree: nr ? right / nr : 0,
-    freestAngle: angOf(bestI), floorPts, obstPts,
-  };
+  for (let i = 2; i < n - 2; i++) { let sum = 0; for (let j = -2; j <= 2; j++) sum += cap(rays[i + j]); if (sum > best) { best = sum; bestI = i; } }
+  return { rays, floorFar, hfov, front, leftFree: nl ? left / nl : 0, rightFree: nr ? right / nr : 0, freestAngle: angOf(bestI), floorPts, obstPts };
 }
 
 /* ------------------------- ruchy ------------------------- */
 
-// l, r = prędkości kół (-1..1); label = polecenie dla człowieka; cue = krótka komenda głosowa.
 export const MOVES = {
-  stop:         { l: 0,    r: 0,    label: "STOP",            cue: "stop",          arrow: "■" },
-  forward:      { l: 0.6,  r: 0.6,  label: "PROSTO",          cue: "prosto",        arrow: "↑" },
-  slow:         { l: 0.35, r: 0.35, label: "POWOLI PROSTO",   cue: "powoli",        arrow: "↑" },
-  forwardLeft:  { l: 0.3,  r: 0.6,  label: "LEKKO W LEWO",    cue: "lekko w lewo",  arrow: "↖" },
-  forwardRight: { l: 0.6,  r: 0.3,  label: "LEKKO W PRAWO",   cue: "lekko w prawo", arrow: "↗" },
-  turnLeft:     { l: -0.4, r: 0.4,  label: "OBRÓĆ W LEWO",    cue: "obrót w lewo",  arrow: "↺" },
-  turnRight:    { l: 0.4,  r: -0.4, label: "OBRÓĆ W PRAWO",   cue: "obrót w prawo", arrow: "↻" },
-  back:         { l: -0.4, r: -0.4, label: "DO TYŁU",         cue: "do tyłu",       arrow: "↓" },
+  stop:         { l: 0,    r: 0,    label: "STOP",          cue: "stop",          arrow: "■" },
+  forward:      { l: 0.6,  r: 0.6,  label: "PROSTO",        cue: "prosto",        arrow: "↑" },
+  slow:         { l: 0.35, r: 0.35, label: "POWOLI PROSTO", cue: "powoli",        arrow: "↑" },
+  forwardLeft:  { l: 0.3,  r: 0.6,  label: "LEKKO W LEWO",  cue: "lekko w lewo",  arrow: "↖" },
+  forwardRight: { l: 0.6,  r: 0.3,  label: "LEKKO W PRAWO", cue: "lekko w prawo", arrow: "↗" },
+  turnLeft:     { l: -0.4, r: 0.4,  label: "OBRÓĆ W LEWO",  cue: "obrót w lewo",  arrow: "↺" },
+  turnRight:    { l: 0.4,  r: -0.4, label: "OBRÓĆ W PRAWO", cue: "obrót w prawo", arrow: "↻" },
+  back:         { l: -0.4, r: -0.4, label: "DO TYŁU",       cue: "do tyłu",       arrow: "↓" },
 };
-
 export const STATE_NAMES = {
   idle: "czekam", come: "jadę do ciebie", find: "szukam cię", chase: "gonię kota",
-  hide: "chowam się", hidden: "schowany", manual: "ruch ręczny",
+  hide: "chowam się", hidden: "schowany", manual: "ruch ręczny", goto: "jadę do miejsca",
 };
 
 /* ------------------------- zachowania ------------------------- */
 
-const SEEN_MS = 800;        // tyle pamiętamy cel po zniknięciu z kadru
-const SEARCH_STEP = 45;     // stopni obrotu na krok szukania
-const SEARCH_PAUSE = 900;   // ms postoju, żeby detekcja zdążyła spojrzeć
+const SEEN_MS = 800, SEARCH_STEP = 45, SEARCH_PAUSE = 900, MIND_TIMEOUT = 45000;
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export class Brain {
-  constructor(cfg = {}) {
+  constructor(cfg = {}, map = null) {
     this.cfg = { ...DEFAULTS, ...cfg };
-    this.state = "idle";
-    this.sub = null;
-    this.target = null;      // ostatnio widziany cel {cx, h, t}
-    this.lastSide = 1;       // -1 lewo, 1 prawo – gdzie cel był ostatnio
-    this.t0 = 0;
-    this.phaseT = 0;
-    this.yawStart = 0;
-    this.searched = 0;
-    this.lastMove = "stop";
+    this.map = map;            // GridMap albo null (tryb bez mapy)
+    this.reset("idle", 0, 0);
+    this.lastSide = 1;
+  }
+  setConfig(cfg) { Object.assign(this.cfg, cfg); }
+  setMap(map) { this.map = map; }
+
+  reset(state, now, yaw) {
+    this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
+    this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
+    this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null;
+    this.legs = 0; this.mindDir = 0; this.final = null;
   }
 
-  setConfig(cfg) { Object.assign(this.cfg, cfg); }
-
-  // Komenda z głosu. Zwraca zdanie, które robot powinien powiedzieć.
+  // Komenda głosowa. Zwraca zdanie robota.
   command(intent, now, yaw = 0) {
-    const go = (state, sub, say) => {
-      this.state = state; this.sub = sub; this.t0 = this.phaseT = now; this.yawStart = yaw; this.searched = 0;
-      if (state !== "manual") this.target = null;
-      return say;
-    };
+    const go = (state, sub, say) => { this.reset(state, now, yaw); this.sub = sub; return say; };
     switch (intent) {
       case "stop": return go("idle", null, "Stoję.");
-      case "come": return go("come", "approach", "Już jadę!");
-      case "find": return go("find", "search", "Szukam cię!");
-      case "chase": return go("chase", "approach", "Gonię kota!");
+      case "come": return go("come", null, "Już jadę!");
+      case "find": return go("find", null, "Szukam cię!");
+      case "chase": return go("chase", null, "Gonię kota!");
       case "hide": return go("hide", "turnAway", "Chowam się!");
       case "forward": return go("manual", "forward", "Jadę prosto.");
       case "back": return go("manual", "back", "Cofam.");
@@ -170,87 +147,85 @@ export class Brain {
     }
   }
 
-  // inp: { dets: [{cls, cx(-1..1), h(0..1), conf}], scan: wynik floorScan albo null, yaw: stopnie (CCW +) }
+  // Jazda do miejsca z mapy. opts: { arriveSay, finalState }
+  goto(place, now, yaw = 0, opts = {}) {
+    this.reset("goto", now, yaw);
+    this.goal = { x: place.x, z: place.z, name: place.name };
+    this.final = { say: opts.arriveSay || `Jestem: ${place.name}.`, state: opts.finalState || "idle" };
+    return opts.startSay || `Jadę: ${place.name}.`;
+  }
+
+  // Wynik z VLM: { visible: bool, direction: "left"|"center"|"right"|"none" }
+  setMindResult(res) { this.mindResult = res || { visible: false, direction: "none" }; }
+
+  /* inp: { dets, scan, yaw (° CCW), pose? {x, z, heading (rad, + w prawo)} } */
   update(inp, now) {
+    let need = null;
     const out = (move, say = null, done = false) => {
-      if (done) { this.state = this.state === "hide" ? "hidden" : "idle"; this.sub = null; }
-      this.lastMove = move;
-      return { move, say, state: this.state, sub: this.sub };
+      if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
+      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path };
     };
+    this._need = (n) => (need = n);
     const cfg = this.cfg, scan = inp.scan, yaw = inp.yaw || 0;
     const front = scan ? scan.front : Infinity;
-    const blocked = front < cfg.stopDist, slowZone = front < cfg.slowDist;
-    const turnedDeg = Math.abs(yaw - this.yawStart);
-    const freerTurn = () => (scan && scan.rightFree > scan.leftFree ? "turnRight" : "turnLeft");
+    const ctx = { now, inp, scan, yaw, blocked: front < cfg.stopDist, slowZone: front < cfg.slowDist, out,
+      freerTurn: () => (scan && scan.rightFree > scan.leftFree ? "turnRight" : "turnLeft") };
 
-    // cel dla bieżącego stanu
+    // cel: ten sam obiekt (numer ze śledzenia), jeśli jest; inaczej największy z właściwej klasy
     const wantCls = this.state === "chase" ? CLS.cat : CLS.person;
-    const cand = (inp.dets || []).filter((d) => d.cls === wantCls).sort((a, b) => b.h - a.h)[0];
-    if (cand) { this.target = { ...cand, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1; }
+    const list = (inp.dets || []).filter((d) => d.cls === wantCls);
+    let cand = this.target && this.target.id != null ? list.find((d) => d.id === this.target.id) : null;
+    if (!cand) cand = list.sort((a, b) => b.h - a.h)[0];
+    // potwierdzenie: pojedyncza pomyłka detekcji (poduszka = kot) nie uruchamia zachowania
+    this.hits = (this.hits || []).filter((t) => now - t < 1500);
+    if (cand) {
+      this.hits.push(now);
+      if (this.hits.length >= cfg.confirmHits || (this.target && now - this.target.t < SEEN_MS)) {
+        this.target = { ...cand, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1;
+      }
+    }
     const visible = this.target && now - this.target.t < SEEN_MS ? this.target : null;
+    const tour = !!(this.map && inp.pose);
 
     switch (this.state) {
-      case "idle":
-      case "hidden": {
-        if (this.state === "hidden") {
-          const p = (inp.dets || []).find((d) => d.cls === CLS.person && d.h > 0.6);
-          if (p) { this.state = "idle"; return out("stop", "Znalazłeś mnie!"); }
-        }
+      case "idle": case "hidden": {
+        if (this.state === "hidden" && (inp.dets || []).some((d) => d.cls === CLS.person && d.h > 0.6)) { this.state = "idle"; return out("stop", "Znalazłeś mnie!"); }
         return out("stop");
       }
-
-      case "come":
-      case "find":
-      case "chase": {
-        const limit = this.state === "chase" ? 30000 : 60000;
-        if (now - this.t0 > limit) {
-          return out("stop", this.state === "chase" ? "Kot uciekł." : "Nie mogę cię znaleźć.", true);
-        }
+      case "come": case "find": case "chase": {
+        const limit = (this.state === "chase" ? 30000 : 60000) * (tour ? 6 : 1);
+        if (now - this.t0 > limit) return out("stop", this.state === "chase" ? "Kot uciekł." : "Nie mogę cię znaleźć.", true);
         if (visible) {
           this.sub = "approach";
           const near = this.state === "chase" ? cfg.catNear : cfg.personNear;
-          if (visible.h >= near) {
-            return out("stop", this.state === "chase" ? "Mam cię, kocie!" : "Jestem!", true);
-          }
+          const done = this.state === "chase" ? "Mam cię, kocie!" : "Jestem!";
+          if (visible.h >= near) return out("stop", done, true);
           const err = visible.cx;
           if (Math.abs(err) > 0.35) return out(err < 0 ? "turnLeft" : "turnRight");
-          if (blocked) {
-            if (visible.h >= near * 0.7) return out("stop", this.state === "chase" ? "Mam cię, kocie!" : "Jestem!", true);
-            return out(freerTurn());
-          }
+          if (ctx.blocked) return visible.h >= near * 0.7 ? out("stop", done, true) : out(ctx.freerTurn());
           if (Math.abs(err) > 0.12) return out(err < 0 ? "forwardLeft" : "forwardRight");
-          return out(slowZone ? "slow" : "forward");
+          return out(ctx.slowZone ? "slow" : "forward");
         }
-        return this.search(now, yaw, scan, blocked, out);
+        if (this.sub === "approach") this.sub = null;   // zgubiony cel -> szukamy dalej
+        return this.search(ctx, tour);
       }
-
-      case "hide": {
-        if (now - this.t0 > 20000) return out("stop", null, true);
-        if (this.sub === "turnAway") {
-          // odwróć się od człowieka: obracaj, aż minie 120° i nikogo nie widać
-          const personSeen = (inp.dets || []).some((d) => d.cls === CLS.person);
-          if (turnedDeg < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
-          this.sub = "go"; this.phaseT = now;
-        }
-        if (this.sub === "go") {
-          if (front < 0.35 || now - this.phaseT > 8000) return out("stop", "Schowany…", true);
-          if (!scan) return out("slow");
-          const a = scan.freestAngle;
-          if (blocked) return out(freerTurn());
-          if (Math.abs(a) > 0.25) return out(a < 0 ? "forwardLeft" : "forwardRight");
-          return out(slowZone ? "slow" : "forward");
-        }
-        return out("stop");
+      case "hide": return this.hide(ctx, tour);
+      case "goto": {
+        if (!tour) return out("stop", "Nie mam mapy – włącz tryb z mapą.", true);
+        if (now - this.t0 > 120000) return out("stop", "Nie mogę tam dojechać.", true);
+        const r = this.navTo(this.goal, ctx);
+        if (r === "arrived") return out("stop", this.final.say, true);
+        if (r === "noPath") return out("stop", "Nie znam drogi.", true);
+        return out(r);
       }
-
       case "manual": {
-        const el = now - this.phaseT;
+        const el = now - this.phaseT, turned = Math.abs(yaw - this.yawStart);
         switch (this.sub) {
-          case "forward": if (el > 1500 || blocked) return out("stop", blocked ? "Przeszkoda." : null, true); return out(slowZone ? "slow" : "forward");
+          case "forward": if (el > 1500 || ctx.blocked) return out("stop", ctx.blocked ? "Przeszkoda." : null, true); return out(ctx.slowZone ? "slow" : "forward");
           case "back": if (el > 1000) return out("stop", null, true); return out("back");
-          case "left": if (turnedDeg >= 45 || el > 4000) return out("stop", null, true); return out("turnLeft");
-          case "right": if (turnedDeg >= 45 || el > 4000) return out("stop", null, true); return out("turnRight");
-          case "turn": if (turnedDeg >= 180 || el > 8000) return out("stop", null, true); return out("turnLeft");
+          case "left": if (turned >= 45 || el > 4000) return out("stop", null, true); return out("turnLeft");
+          case "right": if (turned >= 45 || el > 4000) return out("stop", null, true); return out("turnRight");
+          case "turn": if (turned >= 180 || el > 8000) return out("stop", null, true); return out("turnLeft");
         }
         return out("stop", null, true);
       }
@@ -258,32 +233,171 @@ export class Brain {
     return out("stop");
   }
 
-  // Szukanie: obrót po 45° z pauzą (żeby wolna detekcja zdążyła), po pełnym obrocie krótki przejazd.
-  search(now, yaw, scan, blocked, out) {
-    if (this.sub !== "search" && this.sub !== "pause" && this.sub !== "explore") {
-      this.sub = "search"; this.phaseT = now; this.yawStart = yaw;
-    }
-    const dir = this.lastSide < 0 ? "turnLeft" : "turnRight";
-    const el = now - this.phaseT;
-    if (this.sub === "search") {
-      if (Math.abs(yaw - this.yawStart) >= SEARCH_STEP || el > 3000) {
-        this.searched += SEARCH_STEP; this.sub = "pause"; this.phaseT = now;
-        return out("stop");
-      }
+  /* ---------- rozglądanie się: obrót po 45° z pauzą; zwraca ruch albo "done" po pełnym obrocie ---------- */
+  look(ctx) {
+    const { now, yaw, out } = ctx;
+    if (this.sub !== "look" && this.sub !== "pause") { this.sub = "look"; this.phaseT = now; this.yawStart = yaw; this.searched = 0; }
+    const dir = this.lastSide < 0 ? "turnLeft" : "turnRight", el = now - this.phaseT;
+    if (this.sub === "look") {
+      if (Math.abs(yaw - this.yawStart) >= SEARCH_STEP || el > 3000) { this.searched += SEARCH_STEP; this.sub = "pause"; this.phaseT = now; return out("stop"); }
       return out(dir);
     }
-    if (this.sub === "pause") {
-      if (el < SEARCH_PAUSE) return out("stop");
-      if (this.searched >= 360) { this.sub = "explore"; this.phaseT = now; this.searched = 0; }
-      else { this.sub = "search"; this.phaseT = now; this.yawStart = yaw; return out(dir); }
+    if (el < SEARCH_PAUSE) return out("stop");
+    if (this.searched >= 360) return "done";
+    this.sub = "look"; this.phaseT = now; this.yawStart = yaw; return out(dir);
+  }
+
+  // pyta VLM (raz na przystanek); zwraca ruch, dopóki czeka, albo wynik
+  askMind(ctx, task) {
+    const { now, out } = ctx;
+    if (this.sub !== "askMind") { this.sub = "askMind"; this.phaseT = now; this.mindResult = null; this._need({ task }); return out("stop", "Hmm… popatrzę uważniej."); }
+    if (this.mindResult) { const r = this.mindResult; this.mindResult = null; return { result: r }; }
+    if (now - this.phaseT > MIND_TIMEOUT) return { result: { visible: false, direction: "none" } };
+    this._need({ task, waiting: true });
+    return out("stop");
+  }
+
+  /* ---------- szukanie po całym mieszkaniu ---------- */
+  search(ctx, tour) {
+    const { now, inp, out } = ctx;
+    // 1) rozejrzyj się na przystanku
+    if (!this.sub || this.sub === "look" || this.sub === "pause") {
+      const r = this.look(ctx); if (r !== "done") return r;
+      if (tour) this.visited.push({ x: inp.pose.x, z: inp.pose.z });
+      this.sub = this.cfg.useMind && !this.mindAsked ? "toMind" : "next";
     }
-    if (this.sub === "explore") {
-      if (el > 2000 || blocked) {
-        this.sub = "search"; this.phaseT = now; this.yawStart = yaw;
-        return out(blocked ? (scan && scan.rightFree > scan.leftFree ? "turnRight" : "turnLeft") : "stop");
+    // 2) zapytaj VLM, czy widać cel albo gdzie warto szukać
+    if (this.sub === "toMind" || this.sub === "askMind") {
+      const r = this.askMind(ctx, this.state === "chase" ? "find_cat" : "find_person");
+      if (!r.result) return r;
+      this.mindAsked = true;
+      const d = r.result.direction;
+      if (d === "left" || d === "right") { this.lastSide = d === "left" ? -1 : 1; this.sub = "mindTurn"; this.phaseT = now; this.yawStart = ctx.yaw; this.mindDir = d === "left" ? -1 : 1; }
+      else if (d === "center" && r.result.visible) { this.sub = "mindGo"; this.phaseT = now; }
+      else this.sub = "next";
+    }
+    if (this.sub === "mindTurn") {
+      if (Math.abs(ctx.yaw - this.yawStart) < 35 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      this.sub = "mindGo"; this.phaseT = now;
+    }
+    if (this.sub === "mindGo") {
+      if (now - this.phaseT < 2500 && !ctx.blocked) return out(ctx.slowZone ? "slow" : "forward");
+      this.sub = null; this.mindAsked = false; return out("stop");
+    }
+    // 3) jedź do następnego miejsca
+    if (this.sub === "next") {
+      this.mindAsked = false;
+      if (!tour) { this.sub = "explore"; this.phaseT = now; }
+      else {
+        const stop = this.pickStop(inp.pose);
+        if (!stop) return out("stop", this.state === "chase" ? "Sprawdziłem wszystko. Kot dobrze się schował." : "Sprawdziłem całe mieszkanie i nie mogę cię znaleźć.", true);
+        this.goal = stop; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.sub = "travel";
+        if (stop.name) return out("stop", `Sprawdzę: ${stop.name}.`);
       }
-      return out("slow");
+    }
+    if (this.sub === "travel") {
+      const r = this.navTo(this.goal, ctx);
+      if (r === "arrived" || r === "noPath") { this.visited.push({ x: this.goal.x, z: this.goal.z }); this.goal = null; this.path = null; this.sub = null; return out("stop"); }
+      return out(r);
+    }
+    if (this.sub === "explore") {      // bez mapy: kawałek jazdy w wolną stronę i znowu rozglądanie
+      if (now - this.phaseT > 2500 || ctx.blocked) { this.sub = null; return out(ctx.blocked ? ctx.freerTurn() : "stop"); }
+      const a = ctx.scan ? ctx.scan.freestAngle : 0;
+      return out(Math.abs(a) > 0.25 ? (a < 0 ? "forwardLeft" : "forwardRight") : "slow");
     }
     return out("stop");
+  }
+
+  // następny przystanek: niesprawdzone zapamiętane miejsca, potem granica niezbadanego terenu
+  pickStop(pose) {
+    const far = (p) => this.visited.every((v) => Math.hypot(v.x - p.x, v.z - p.z) > 1.0);
+    const places = Object.entries(this.map.places).map(([name, p]) => ({ name, ...p, d: Math.hypot(p.x - pose.x, p.z - pose.z) }))
+      .filter((p) => far(p)).sort((a, b) => a.d - b.d);
+    for (const p of places) if (this.map.plan(pose, p)) return p;
+    for (const f of this.map.frontiers(pose, { avoid: this.visited })) if (this.map.plan(pose, f)) return { x: f.x, z: f.z };
+    return null;
+  }
+
+  /* ---------- chowanie się ---------- */
+  hide(ctx, tour) {
+    const { now, inp, yaw, out } = ctx;
+    if (now - this.t0 > (tour ? 120000 : 45000)) return out("stop", "Schowany… chyba.", true);
+    if (this.sub === "turnAway") {
+      const personSeen = (inp.dets || []).some((d) => d.cls === CLS.person);
+      if (Math.abs(yaw - this.yawStart) < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
+      if (tour) {
+        const spot = this.pickHideSpot(inp.pose);
+        if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.sub = "travel";
+          return out("stop", spot.name ? `Uciekam: ${spot.name}!` : "Uciekam!"); }
+      }
+      this.sub = "wander"; this.phaseT = now; this.legs = 0;
+    }
+    if (this.sub === "travel") {
+      const r = this.navTo(this.goal, ctx);
+      if (r === "arrived" || r === "noPath") {
+        if (this.goal.isHideout) return out("stop", "Schowany…", true);
+        this.sub = this.cfg.useMind ? "toMind" : "final"; this.phaseT = now;
+      } else return out(r);
+    }
+    if (this.sub === "wander") {      // bez mapy: kilka odcinków jazdy w wolne strony
+      const el = now - this.phaseT;
+      if (this.legs >= 4) { this.sub = this.cfg.useMind ? "toMind" : "final"; this.phaseT = now; }
+      else if (el > 3000 || ctx.blocked) { this.legs++; this.phaseT = now; this.yawStart = yaw; this.sub = "wanderTurn"; this.mindDir = ctx.freerTurn() === "turnLeft" ? -1 : 1; return out("stop"); }
+      else { const a = ctx.scan ? ctx.scan.freestAngle : 0; return out(Math.abs(a) > 0.25 ? (a < 0 ? "forwardLeft" : "forwardRight") : (ctx.slowZone ? "slow" : "forward")); }
+    }
+    if (this.sub === "wanderTurn") {
+      if (Math.abs(yaw - this.yawStart) < 70 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      this.sub = "wander"; this.phaseT = now;
+      return out("stop");
+    }
+    if (this.sub === "toMind" || this.sub === "askMind") {
+      const r = this.askMind(ctx, "hide"); if (!r.result) return r;
+      const d = r.result.direction;
+      this.mindDir = d === "left" ? -1 : d === "right" ? 1 : 0;
+      this.sub = "final"; this.phaseT = now; this.yawStart = yaw;
+    }
+    if (this.sub === "final") {        // podjedź pod mebel / do przeszkody i zostań
+      const el = now - this.phaseT;
+      if (this.mindDir && Math.abs(yaw - this.yawStart) < 35 && el < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      if ((ctx.scan && ctx.scan.front < 0.3) || el > 7000) return out("stop", "Schowany…", true);
+      const a = ctx.scan ? ctx.scan.freestAngle : 0;
+      return out(this.mindDir ? "slow" : Math.abs(a) > 0.25 ? (a < 0 ? "forwardLeft" : "forwardRight") : "slow");
+    }
+    return out("stop");
+  }
+
+  // kryjówka: zapamiętana „kryjówka”, inny pokój niż obecny (najdalszy), albo daleki skraj mapy
+  pickHideSpot(pose) {
+    const hideout = this.map.findPlace("kryjowka");
+    if (hideout && this.map.plan(pose, hideout)) return { ...hideout, isHideout: true };
+    const here = this.map.nearestPlace(pose.x, pose.z);
+    const rooms = Object.entries(this.map.places).map(([name, p]) => ({ name, ...p, d: Math.hypot(p.x - pose.x, p.z - pose.z) }))
+      .filter((p) => p.d > 1.5 && (!here || p.name !== here.name || here.dist > 1.5)).sort((a, b) => b.d - a.d);
+    for (const p of rooms) if (this.map.plan(pose, p)) return p;
+    const fr = this.map.frontiers(pose, { minDist: 2, max: 20 }).sort((a, b) => b.d - a.d);
+    for (const f of fr) if (this.map.plan(pose, f)) return { x: f.x, z: f.z };
+    return null;
+  }
+
+  /* ---------- jazda do punktu po trasie z mapy ---------- */
+  navTo(goal, ctx) {
+    const { now, inp } = ctx, pose = inp.pose;
+    const dist = Math.hypot(goal.x - pose.x, goal.z - pose.z);
+    if (dist < 0.35) return "arrived";
+    if (now - this.planT > 1500) {
+      this.planT = now;
+      const p = this.map.plan(pose, goal);
+      if (p) { this.path = p.slice(1); this.noPath = 0; } else if (++this.noPath >= 3) return "noPath";
+    }
+    // brak postępu przez 20 s = utknął
+    if (!this.progress || dist < this.progress.best - 0.2) this.progress = { best: dist, t: now };
+    else if (now - this.progress.t > 20000) return "noPath";
+    while (this.path && this.path.length > 1 && Math.hypot(this.path[0].x - pose.x, this.path[0].z - pose.z) < 0.35) this.path.shift();
+    const tgt = this.path && this.path.length ? this.path[0] : goal;
+    const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - pose.heading);
+    if (Math.abs(err) > 0.6) return err > 0 ? "turnRight" : "turnLeft";
+    if (ctx.blocked) return ctx.freerTurn();
+    if (Math.abs(err) > 0.2) return err > 0 ? "forwardRight" : "forwardLeft";
+    return ctx.slowZone || dist < 0.8 ? "slow" : "forward";
   }
 }

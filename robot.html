@@ -24,11 +24,11 @@
   #moveLabel { font-size:26px; font-weight:800; letter-spacing:.5px; }
   #stateLine { color:var(--dim); font-size:14px; }
   #sayLine { font-size:16px; margin-top:8px; min-height:1.4em; }
-  #heard { color:var(--dim); font-size:13px; min-height:1.3em; }
+  #heard, #mindState { color:var(--dim); font-size:13px; min-height:1.3em; overflow-wrap:anywhere; }
   .views { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
   .live { position:relative; background:#050607; border-radius:8px; overflow:hidden; }
   .live video { width:100%; display:block; } .live canvas { position:absolute; inset:0; width:100%; height:100%; }
-  #radar { width:100%; height:auto; background:#050607; border-radius:8px; }
+  #radar, #map, #thumb { width:100%; height:auto; background:#050607; border-radius:8px; display:block; }
   .stats { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin-top:8px; text-align:center; }
   .stats b { display:block; font-size:16px; font-variant-numeric:tabular-nums; } .stats span { font-size:11px; color:var(--dim); }
   button, select, input { font:inherit; color:var(--text); background:#171b21; border:1px solid #2a313a; border-radius:10px; padding:10px 12px; }
@@ -42,11 +42,20 @@
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
   .grid2 label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--dim); }
   .grid2 label.chk { flex-direction:row; align-items:center; gap:8px; }
-  input[type=number] { width:100%; }
+  .grid2 .full { grid-column:1 / -1; }
+  input[type=number], input[type=text], input[type=password] { width:100%; }
+  .aronly { display:none; }
+  /* tryb ARCore: interfejs na obrazie z kamery */
+  html.ar, html.ar body { background:transparent; }
+  html.ar section { background:rgba(13,15,18,.72); }
+  html.ar .noar { display:none !important; }
+  html.ar .aronly { display:block; }
+  html.ar #ui { max-height:100vh; overflow-y:auto; }
 </style>
 </head>
 <body>
-<header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./">menu</a></header>
+<div id="ui">
+<header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./" class="noar">menu</a></header>
 <div id="errBox" hidden style="margin:8px 10px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
 
 <section>
@@ -56,9 +65,13 @@
   </div>
   <div id="sayLine"></div>
   <div id="heard"></div>
-  <div class="views">
+  <div class="views noar">
     <div class="live"><video id="cam" playsinline muted></video><canvas id="ov"></canvas></div>
     <canvas id="radar" width="300" height="200"></canvas>
+  </div>
+  <div class="views aronly" style="grid-template-columns:1fr 1fr">
+    <canvas id="map" width="320" height="320"></canvas>
+    <canvas id="thumb" width="240" height="320"></canvas>
   </div>
   <div class="stats">
     <div><b id="stFps">–</b><span>cykli/s</span></div>
@@ -69,10 +82,11 @@
     <div><b id="stYaw">–</b><span>obrót</span></div>
   </div>
   <div class="row">
-    <button id="btnStart" class="primary">Start robota</button>
+    <button id="btnStartAr" class="primary">Start z mapą (ARCore)</button>
+    <button id="btnStart">Start bez mapy</button>
     <button id="btnStop" disabled>Stop</button>
-    <span class="dim" id="status">wyłączony</span>
   </div>
+  <div class="dim" id="status">wyłączony</div>
 </section>
 
 <section>
@@ -83,45 +97,81 @@
     <button data-cmd="find">Szukaj mnie</button>
     <button data-cmd="chase">Goń kota</button>
     <button data-cmd="hide">Chowaj się</button>
-    <button data-cmd="turn">Obróć się</button>
+    <button data-cmd="look">Co widzisz?</button>
     <button data-cmd="stop" class="danger">STOP</button>
   </div>
-  <div class="dim" style="margin-top:8px">Komendy głosem: „chodź (do mnie)”, „szukaj mnie”, „goń kota”, „chowaj się”, „stop”, „jedź prosto”, „w lewo”, „w prawo”, „do tyłu”, „obróć się”.</div>
+  <div class="row">
+    <button id="btnRemember">📍 Zapamiętaj miejsce</button>
+    <button data-cmd="where">Gdzie jesteś?</button>
+  </div>
+  <div id="mindState"></div>
+  <div class="dim" style="margin-top:6px">Głosem: „chodź”, „szukaj mnie”, „goń kota”, „chowaj się”, „co widzisz?”, „stop”,
+    <b>„to jest kuchnia”</b> (zapamiętuje miejsce), <b>„jedź do kuchni”</b>, „wracaj do bazy”, „gdzie jesteś?”, „jedź prosto”, „w lewo”, „w prawo”, „obróć się”.</div>
 </section>
 
-<section>
+<section class="noar">
   <details>
-    <summary>Jak testować bez silników</summary>
-    <p class="dim">Zamontuj telefon pionowo, kamerą do przodu, ok. 15 cm nad podłogą (np. na podwoziu albo pudełku), lekko pochylony w górę.
-      Ty jesteś silnikami: przesuwaj telefon tak, jak każe strzałka i głos. „Obróć” = obrót w miejscu, „lekko w lewo” = jazda po łuku.
-      Ruszaj się spokojnie, jak mały robot – ok. 20–30 cm na sekundę. Po teście pobierz log i wyślij mi go.</p>
+    <summary>Jak testować</summary>
+    <p class="dim"><b>Z mapą (ARCore):</b> postaw telefon w miejscu, które będzie „bazą”, i naciśnij start. Przejedź spokojnie po mieszkaniu
+      (Ty jesteś silnikami – rób to, co każe strzałka, albo jedź sam przy pierwszym objeździe) i w każdym pokoju powiedz „to jest kuchnia”, „to jest sypialnia” itd.
+      Miejsce do chowania się nazwij „kryjówka”. Mapa zapisuje się w telefonie; następny start zrób z tego samego miejsca i ustawienia (baza), wtedy mapa się zgadza.
+      Potem próbuj: „jedź do kuchni”, „szukaj mnie” (przeszukuje całe mieszkanie), „chowaj się”, „wracaj do bazy”.</p>
+    <p class="dim"><b>Bez mapy:</b> jak w v0.4 – kamera i model głębi, bez miejsc i jazdy do pokoi.</p>
+    <p class="dim">Robot rusza za celem dopiero, gdy zobaczy go w kilku klatkach z rzędu – pojedyncza pomyłka detekcji (np. poduszka jako kot) jest ignorowana.</p>
   </details>
   <details>
     <summary>Ustawienia</summary>
     <div class="grid2">
       <label>Model detekcji <select id="set-det"></select></label>
-      <label>Model głębi <select id="set-depth"></select></label>
+      <label>Model głębi (bez mapy) <select id="set-depth"></select></label>
       <label>Wysokość kamery (cm) <input type="number" id="set-camHeightCm" step="1" min="3" max="100"></label>
-      <label>Kamera <select id="set-res"><option value="320x240">320×240</option><option value="640x480">640×480</option></select></label>
+      <label>Kamera (bez mapy) <select id="set-res"><option value="320x240">320×240</option><option value="640x480">640×480</option></select></label>
       <label class="chk"><input type="checkbox" id="set-tiltAuto"> pochylenie z czujnika</label>
       <label>Pochylenie ręczne (°) <input type="number" id="set-tiltDeg" step="1"></label>
       <label>Pole widzenia pionowe (°) <input type="number" id="set-vfovDeg" step="1"></label>
       <label>Stop przed przeszkodą (m) <input type="number" id="set-stopDist" step="0.05"></label>
       <label>Próg pewności detekcji <input type="number" id="set-conf" step="0.05" min="0.05" max="0.95"></label>
+      <label>Potwierdzenie celu (klatek w 1,5 s) <input type="number" id="set-confirmHits" step="1" min="1" max="8"></label>
       <label>„Jestem” przy człowieku (wys. ramki) <input type="number" id="set-personNear" step="0.05"></label>
       <label>„Mam kota” (wys. ramki) <input type="number" id="set-catNear" step="0.05"></label>
       <label class="chk"><input type="checkbox" id="set-cues"> mów polecenia ruchu</label>
       <label class="chk"><input type="checkbox" id="set-voice"> głos robota</label>
+      <label class="chk"><input type="checkbox" id="set-flipY"> obraz z ARCore odwrócony (zmień, jeśli podgląd jest do góry nogami)</label>
     </div>
-    <div class="dim" style="margin-top:6px">Zmiana modelu albo kamery działa po ponownym starcie robota.</div>
+    <div class="dim" style="margin-top:6px">Zmiana modelu albo kamery działa po ponownym starcie.</div>
+  </details>
+  <details>
+    <summary>Umysł (VLM) – do trudniejszych sytuacji</summary>
+    <div class="grid2">
+      <label class="chk full"><input type="checkbox" id="set-useMind"> używaj umysłu (szukanie bez skutku, chowanie, „co widzisz?”)</label>
+      <label>Gdzie myśli
+        <select id="set-mindBackend">
+          <option value="local">na telefonie (LFM2.5-VL)</option>
+          <option value="openai">komputer / API (eksperymentalne)</option>
+        </select>
+      </label>
+      <label>Model na telefonie
+        <select id="set-mindModel"><option value="450m">LFM2.5-VL-450M</option><option value="1.6b">LFM2.5-VL-1.6B (wolny)</option></select>
+      </label>
+      <label>Obraz dla umysłu
+        <select id="set-mindSize"><option value="256">256 px (szybciej)</option><option value="384">384 px</option></select>
+      </label>
+      <label class="full">Adres serwera (np. https://…trycloudflare.com dla Ollama/LM Studio na komputerze) <input type="text" id="set-mindUrl" placeholder="https://"></label>
+      <label>Nazwa modelu na serwerze <input type="text" id="set-mindRemoteModel" placeholder="np. qwen2.5vl:7b"></label>
+      <label>Klucz API (zostaje tylko w tym telefonie) <input type="password" id="set-mindKey" autocomplete="off"></label>
+    </div>
+    <div class="row"><button id="btnMindLoad">Wczytaj umysł teraz</button></div>
+    <div class="dim">Na telefonie pierwsze wczytanie pobiera kilkaset MB; jedno pytanie trwa ok. 10–20 s, robot w tym czasie stoi.</div>
   </details>
   <div class="row">
     <button id="btnLog">Pobierz log</button>
+    <button id="btnClearMap">Wyczyść mapę</button>
     <button id="btnPico">Połącz z Pico (na później)</button>
     <span class="dim" id="picoState"></span>
   </div>
 </section>
-
+<canvas id="mindFrame" width="8" height="8" hidden></canvas>
+</div>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

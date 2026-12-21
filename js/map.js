@@ -1,0 +1,200 @@
+// Mapa mieszkania: siatka zajętości w układzie ARCore (x w prawo, z do tyłu, y w górę), trasa A*, miejsca.
+
+export class GridMap {
+  constructor(size = 20, res = 0.05) {
+    this.size = size; this.res = res;
+    this.n = Math.round(size / res);
+    this.origin = -size / 2;
+    this.occ = new Int8Array(this.n * this.n);   // <0 wolne, >0 przeszkoda, 0 nieznane
+    this.places = {};                              // nazwa -> {x, z}
+    this.version = 1;
+  }
+
+  cell(x, z) {
+    const i = Math.floor((x - this.origin) / this.res), j = Math.floor((z - this.origin) / this.res);
+    return i < 0 || j < 0 || i >= this.n || j >= this.n ? -1 : j * this.n + i;
+  }
+  center(c) { return { x: this.origin + ((c % this.n) + 0.5) * this.res, z: this.origin + (Math.floor(c / this.n) + 0.5) * this.res }; }
+
+  addObstacle(x, z, w = 25) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
+  addFree(x, z, w = 6) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.max(-100, this.occ[c] - w); }
+  // swobodne miejsce wzdłuż promienia od robota do punktu (bez samego punktu)
+  carve(x0, z0, x1, z1, w = 3) {
+    const d = Math.hypot(x1 - x0, z1 - z0), steps = Math.floor(d / this.res);
+    for (let k = 1; k < steps - 1; k++) { const t = k / steps; this.addFree(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t, w); }
+  }
+
+  /* ----- trasa: A* na zgrubnej siatce (co 10 cm), przeszkody poszerzone o promień robota ----- */
+  plan(start, goal, { robotRadius = 0.15, coarse = 2 } = {}) {
+    const N = Math.floor(this.n / coarse), R = this.res * coarse;
+    const blocked = new Uint8Array(N * N), unknown = new Uint8Array(N * N);
+    for (let j = 0; j < this.n; j++) for (let i = 0; i < this.n; i++) {
+      const v = this.occ[j * this.n + i], ci = Math.floor(i / coarse), cj = Math.floor(j / coarse);
+      if (ci >= N || cj >= N) continue;
+      const k = cj * N + ci;
+      if (v > 30) blocked[k] = 1;
+      if (v === 0) unknown[k] = (unknown[k] || 0) + 1;
+    }
+    // poszerzenie przeszkód
+    const rad = Math.ceil(robotRadius / R), inflated = new Uint8Array(N * N);
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      if (!blocked[j * N + i]) continue;
+      for (let dj = -rad; dj <= rad; dj++) for (let di = -rad; di <= rad; di++) {
+        if (di * di + dj * dj > rad * rad) continue;
+        const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < N && b < N) inflated[b * N + a] = 1;
+      }
+    }
+    const toC = (p) => { const i = Math.floor((p.x - this.origin) / R), j = Math.floor((p.z - this.origin) / R); return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i; };
+    const s = toC(start), g = toC(goal);
+    if (s < 0 || g < 0) return null;
+    inflated[s] = 0; inflated[g] = 0;                 // start i cel zawsze dostępne
+    const full = coarse * coarse;
+    const cost = (k) => (unknown[k] >= full ? 2.5 : 1);  // nieznane – można, ale drożej
+    const gx = g % N, gy = Math.floor(g / N);
+    const h = (k) => Math.hypot((k % N) - gx, Math.floor(k / N) - gy);
+    const gScore = new Float32Array(N * N).fill(Infinity), came = new Int32Array(N * N).fill(-1), closed = new Uint8Array(N * N);
+    const heap = new MinHeap();
+    gScore[s] = 0; heap.push(s, h(s));
+    const nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+    let found = false, iter = 0;
+    while (heap.size && iter++ < 200000) {
+      const k = heap.pop(); if (closed[k]) continue; closed[k] = 1;
+      if (k === g) { found = true; break; }
+      const x = k % N, y = Math.floor(k / N);
+      for (const [dx, dy, dc] of nb) {
+        const a = x + dx, b = y + dy; if (a < 0 || b < 0 || a >= N || b >= N) continue;
+        const m = b * N + a; if (inflated[m] || closed[m]) continue;
+        if (dx && dy && (inflated[y * N + a] || inflated[b * N + x])) continue;   // bez ścinania rogów
+        const t = gScore[k] + dc * cost(m);
+        if (t < gScore[m]) { gScore[m] = t; came[m] = k; heap.push(m, t + h(m)); }
+      }
+    }
+    if (!found) return null;
+    const cells = []; for (let k = g; k !== -1; k = came[k]) cells.push(k);
+    cells.reverse();
+    const pts = cells.map((k) => ({ x: this.origin + ((k % N) + 0.5) * R, z: this.origin + (Math.floor(k / N) + 0.5) * R }));
+    return simplify(pts, 0.25);
+  }
+
+
+  /* ----- granica zbadanego terenu: wolne pola sąsiadujące z nieznanymi ----- */
+  frontiers(from, { minDist = 1.0, avoid = [], avoidDist = 1.0, max = 8 } = {}) {
+    const coarse = 4, N = Math.floor(this.n / coarse), R = this.res * coarse;
+    const state = new Int8Array(N * N);   // -1 wolne, 1 przeszkoda, 0 nieznane
+    for (let cj = 0; cj < N; cj++) for (let ci = 0; ci < N; ci++) {
+      let free = 0, occ = 0;
+      for (let dj = 0; dj < coarse; dj++) for (let di = 0; di < coarse; di++) {
+        const v = this.occ[(cj * coarse + dj) * this.n + ci * coarse + di]; if (v < 0) free++; else if (v > 30) occ++;
+      }
+      state[cj * N + ci] = occ > 0 ? 1 : free > 2 ? -1 : 0;
+    }
+    const out = [];
+    for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++) {
+      if (state[j * N + i] !== -1) continue;
+      let unk = 0;
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (state[(j + b) * N + i + a] === 0) unk++;
+      if (!unk) continue;
+      const p = { x: this.origin + (i + 0.5) * R, z: this.origin + (j + 0.5) * R };
+      const d = Math.hypot(p.x - from.x, p.z - from.z);
+      if (d < minDist || avoid.some((v) => Math.hypot(v.x - p.x, v.z - p.z) < avoidDist)) continue;
+      out.push({ ...p, d, unk });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.slice(0, max);
+  }
+
+  /* ----- miejsca ----- */
+  setPlace(name, x, z) { this.places[name] = { x, z }; }
+  findPlace(spoken) {
+    const want = normName(spoken); if (!want) return null;
+    let best = null, bestScore = 0;
+    for (const name of Object.keys(this.places)) {
+      const have = normName(name), cp = commonPrefix(want, have);
+      const need = Math.max(3, Math.min(want.length, have.length) - 2);
+      if (cp >= need && cp > bestScore) { best = name; bestScore = cp; }
+    }
+    return best ? { name: best, ...this.places[best] } : null;
+  }
+  nearestPlace(x, z) {
+    let best = null, bd = Infinity;
+    for (const [name, p] of Object.entries(this.places)) { const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = name; } }
+    return best ? { name: best, dist: bd } : null;
+  }
+
+  /* ----- zapis ----- */
+  toJSON() {
+    let bin = ""; const u = new Uint8Array(this.occ.buffer);
+    for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return { version: this.version, size: this.size, res: this.res, places: this.places, occ: btoa(bin) };
+  }
+  static fromJSON(o) {
+    const m = new GridMap(o.size, o.res);
+    const bin = atob(o.occ); for (let i = 0; i < bin.length && i < m.occ.length; i++) m.occ[i] = (bin.charCodeAt(i) << 24) >> 24;
+    m.places = o.places || {}; return m;
+  }
+
+  /* ----- rysowanie (widok z góry wokół robota) ----- */
+  draw(ctx, W, H, pose, { span = 6, path = null } = {}) {
+    ctx.fillStyle = "#050607"; ctx.fillRect(0, 0, W, H);
+    const cx = pose ? pose.x : 0, cz = pose ? pose.z : 0, s = W / span;
+    const X = (x) => W / 2 + (x - cx) * s, Y = (z) => H / 2 + (z - cz) * s;
+    const i0 = Math.max(0, Math.floor((cx - span / 2 - this.origin) / this.res)), i1 = Math.min(this.n - 1, Math.ceil((cx + span / 2 - this.origin) / this.res));
+    const j0 = Math.max(0, Math.floor((cz - span / 2 - this.origin) / this.res)), j1 = Math.min(this.n - 1, Math.ceil((cz + span / 2 - this.origin) / this.res));
+    const px = Math.max(1, this.res * s);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const v = this.occ[j * this.n + i]; if (!v) continue;
+      ctx.fillStyle = v > 30 ? "#e6e9ee" : v > 0 ? "#555" : "#1b3a2a";
+      ctx.fillRect(X(this.origin + i * this.res), Y(this.origin + j * this.res), px + 0.5, px + 0.5);
+    }
+    if (path && path.length) {
+      ctx.strokeStyle = "#4da3ff"; ctx.lineWidth = 3; ctx.beginPath();
+      ctx.moveTo(X(cx), Y(cz)); for (const p of path) ctx.lineTo(X(p.x), Y(p.z)); ctx.stroke();
+    }
+    ctx.font = "13px system-ui";
+    for (const [name, p] of Object.entries(this.places)) {
+      ctx.fillStyle = "#ffb020"; ctx.beginPath(); ctx.arc(X(p.x), Y(p.z), 5, 0, 7); ctx.fill(); ctx.fillText(name, X(p.x) + 7, Y(p.z) - 6);
+    }
+    if (pose) {
+      const L = 0.35;
+      ctx.strokeStyle = "#3ddc84"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(cx), Y(cz));
+      ctx.lineTo(X(cx + Math.sin(pose.heading) * L), Y(cz - Math.cos(pose.heading) * L)); ctx.stroke();
+      ctx.fillStyle = "#3ddc84"; ctx.beginPath(); ctx.arc(X(cx), Y(cz), 6, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.fillText(`${span} m`, 6, H - 6);
+  }
+}
+
+export function normName(s) {
+  return String(s).toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9 ]/g, " ").replace(/\b(moja|moj|moje|nasza|nasz|ta|ten|to|jest|do|na|w|we)\b/g, " ").replace(/\s+/g, " ").trim();
+}
+function commonPrefix(a, b) { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; }
+
+// usuwa punkty pośrednie leżące prawie na prostej (Douglas–Peucker)
+function simplify(pts, eps) {
+  if (pts.length < 3) return pts;
+  const dist = (p, a, b) => { const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1e-9; return Math.abs((p.x - a.x) * dz - (p.z - a.z) * dx) / L; };
+  let idx = 0, dmax = 0;
+  for (let i = 1; i < pts.length - 1; i++) { const d = dist(pts[i], pts[0], pts[pts.length - 1]); if (d > dmax) { dmax = d; idx = i; } }
+  if (dmax <= eps) return [pts[0], pts[pts.length - 1]];
+  return simplify(pts.slice(0, idx + 1), eps).slice(0, -1).concat(simplify(pts.slice(idx), eps));
+}
+
+class MinHeap {
+  constructor() { this.k = []; this.p = []; }
+  get size() { return this.k.length; }
+  push(key, pri) {
+    const k = this.k, p = this.p; k.push(key); p.push(pri); let i = k.length - 1;
+    while (i > 0) { const j = (i - 1) >> 1; if (p[j] <= p[i]) break; [k[i], k[j]] = [k[j], k[i]]; [p[i], p[j]] = [p[j], p[i]]; i = j; }
+  }
+  pop() {
+    const k = this.k, p = this.p, top = k[0], lk = k.pop(), lp = p.pop();
+    if (k.length) {
+      k[0] = lk; p[0] = lp; let i = 0;
+      for (;;) { const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < k.length && p[l] < p[m]) m = l; if (r < k.length && p[r] < p[m]) m = r; if (m === i) break;
+        [k[i], k[m]] = [k[m], k[i]]; [p[i], p[m]] = [p[m], p[i]]; i = m; }
+    }
+    return top;
+  }
+}
