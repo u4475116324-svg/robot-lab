@@ -11,6 +11,8 @@
 #   Polecenie "B" odsyła napięcie, np. "B 5.12".
 #   VCC modułu = 3V3(OUT) (pin 36), GND modułu = GND (pin 3) + minus koszyka baterii
 
+FW_VERSION = "1.3"   # wersja programu – widoczna na stronie testowej po połączeniu
+
 import sys
 import select
 import time
@@ -79,7 +81,7 @@ poll.register(sys.stdin, select.POLLIN)
 buf = ""
 last_cmd = time.ticks_ms()
 stopped = True
-print("ROBOT PICO gotowy: M <lewy> <prawy>, B = bateria")
+print("ROBOT PICO v%s gotowy: M <lewy> <prawy>, B = bateria" % FW_VERSION)
 
 while True:
     while poll.poll(0):
@@ -87,7 +89,9 @@ while True:
         if ch in "\r\n":
             line, buf = buf.strip(), ""
             parts = line.split()
-            if len(parts) == 1 and parts[0].upper() == "B":
+            if len(parts) == 1 and parts[0].upper() == "V":
+                print("ROBOT PICO v%s gotowy" % FW_VERSION)
+            elif len(parts) == 1 and parts[0].upper() == "B":
                 print("B %.2f" % battery())
             elif len(parts) == 3 and parts[0].upper() == "M":
                 try:

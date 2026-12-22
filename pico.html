@@ -26,7 +26,7 @@
 </head>
 <body>
 <main>
-  <h1>Test silników przez Pico</h1>
+  <h1>Test silników przez Pico <span class="dim" style="font-size:13px">strona v1.3</span></h1>
   <p class="dim">Strona wysyła do Pico polecenia „M lewy prawy” (−100…100). Działa w Chrome na laptopie i na telefonie (kabel USB).
     Na Pico musi działać program <b>main.py</b>, a Thonny musi być zamknięty (inaczej port jest zajęty).</p>
 
@@ -34,7 +34,9 @@
     <div class="row">
       <button id="btnConnect" class="primary">Połącz z Pico</button>
       <span id="state">nie połączono</span>
-      <span id="bat" class="dim"></span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
+      <span id="bat" class="dim"></span>
+    </div>
+    <div class="row"><span id="fw" class="dim">program na Pico: ?</span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
     </div>
     <p class="dim">Pierwszy test: <b>koła w powietrzu</b> (robot na pudełku), włącznik baterii włączony.</p>
   </section>
@@ -89,6 +91,11 @@ $("#btnConnect").onclick = async () => {
     await port.open({ baudRate: 115200 }); writer = port.writable.getWriter();
     $("#state").textContent = "połączono ✓";
     readLoop(port);
+    // Ctrl+C (przerwij, co tam działa) + Ctrl+D (restart MicroPythona) = main.py startuje od nowa,
+    // także gdy po Thonny Pico zostało w trybie poleceń i nie uruchomiło programu
+    await writer.write(new Uint8Array([3])); await new Promise((r) => setTimeout(r, 150));
+    await writer.write(new Uint8Array([4]));
+    setTimeout(() => writer && writer.write(enc.encode("V\n")).catch(() => {}), 1500);
     port.addEventListener("disconnect", () => { writer = null; $("#state").textContent = "odłączono"; });
   } catch (e) { $("#state").textContent = e.message; }
 };
@@ -104,6 +111,9 @@ async function readLoop(port) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         const m = line.match(/^B\s+([\d.]+)/);
         if (m) showBat(parseFloat(m[1]));
+        const v = line.match(/ROBOT PICO v([\d.]+)/);
+        if (v) { $("#fw").textContent = `program na Pico: v${v[1]} ✓`; $("#fw").style.color = "#9be29b"; }
+        else if (/Traceback|Error|>>>/.test(line)) { $("#fw").textContent = "⚠ Pico: " + line.slice(0, 80); $("#fw").style.color = "#ff9f1c"; }
       }
     }
   } catch (e) { /* odłączono */ } finally { clearInterval(ask); }
