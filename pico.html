@@ -26,7 +26,7 @@
 </head>
 <body>
 <main>
-  <h1>Test silników przez Pico <span class="dim" style="font-size:13px">strona v1.4</span></h1>
+  <h1>Test silników przez Pico <span class="dim" style="font-size:13px">strona v1.5</span></h1>
   <p class="dim">Strona wysyła do Pico polecenia „M lewy prawy” (−100…100). Działa w Chrome na laptopie i na telefonie (kabel USB).
     Na Pico musi działać program <b>main.py</b>, a Thonny musi być zamknięty (inaczej port jest zajęty).</p>
 
@@ -132,7 +132,8 @@ async function readLoop(port) {
 }
 // 4 x NiMH: ~5,6 V świeżo naładowane, 4,8 V nominalnie, ~4,0 V rozładowane (pod obciążeniem napięcie chwilowo spada)
 function showBat(v) {
-  if (v < 1) { $("#bat").textContent = "· bateria: brak pomiaru (wyłączona lub bez dzielnika)"; return; }
+  // poniżej 3 V to nie bateria (4 x NiMH ma min. ~4 V), tylko „pływający” pin bez dzielnika albo wyłączony włącznik
+  if (v < 3) { $("#bat").textContent = "· bateria: brak pomiaru (brak dzielnika na GP26 albo wyłączona)"; $("#bat").style.color = "#9aa3ad"; return; }
   const pct = Math.max(0, Math.min(100, Math.round(((v - 4.0) / (5.4 - 4.0)) * 100)));
   $("#bat").textContent = `· bateria: ${v.toFixed(2)} V (~${pct}%)` + (v < 4.4 ? " ⚠ naładuj" : "");
   $("#bat").style.color = v < 4.4 ? "#ff5c5c" : "#9be29b";
