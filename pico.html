@@ -26,7 +26,7 @@
 </head>
 <body>
 <main>
-  <h1>Test silników przez Pico <span class="dim" style="font-size:13px">strona v1.3</span></h1>
+  <h1>Test silników przez Pico <span class="dim" style="font-size:13px">strona v1.4</span></h1>
   <p class="dim">Strona wysyła do Pico polecenia „M lewy prawy” (−100…100). Działa w Chrome na laptopie i na telefonie (kabel USB).
     Na Pico musi działać program <b>main.py</b>, a Thonny musi być zamknięty (inaczej port jest zajęty).</p>
 
@@ -36,7 +36,9 @@
       <span id="state">nie połączono</span>
       <span id="bat" class="dim"></span>
     </div>
-    <div class="row"><span id="fw" class="dim">program na Pico: ?</span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
+    <div class="row"><span id="fw" class="dim">program na Pico: ?</span></div>
+    <pre id="picoLog" style="white-space:pre-wrap;background:#090b0d;border:1px solid #1f242b;border-radius:8px;padding:6px;font-size:12px;max-height:9em;overflow:auto;margin:6px 0 0"></pre>
+    <div class="row"></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
     </div>
     <p class="dim">Pierwszy test: <b>koła w powietrzu</b> (robot na pudełku), włącznik baterii włączony.</p>
   </section>
@@ -90,15 +92,25 @@ $("#btnConnect").onclick = async () => {
     const port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 }); writer = port.writable.getWriter();
     $("#state").textContent = "połączono ✓";
+    try { await port.setSignals({ dataTerminalReady: true, requestToSend: true }); } catch {}
     readLoop(port);
-    // Ctrl+C (przerwij, co tam działa) + Ctrl+D (restart MicroPythona) = main.py startuje od nowa,
-    // także gdy po Thonny Pico zostało w trybie poleceń i nie uruchomiło programu
-    await writer.write(new Uint8Array([3])); await new Promise((r) => setTimeout(r, 150));
-    await writer.write(new Uint8Array([4]));
-    setTimeout(() => writer && writer.write(enc.encode("V\n")).catch(() => {}), 1500);
+    // najpierw pytamy program o wersję; gdy nie odpowie (Pico w trybie poleceń po Thonny),
+    // restart MicroPythona: Ctrl+C (przerwij) i Ctrl+D (restart = main.py startuje od nowa)
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    fwOk = false; await writer.write(enc.encode("V\n")); await wait(800);
+    for (let i = 0; i < 2 && !fwOk; i++) {
+      picoLine("[strona] program nie odpowiada – restartuję go na Pico…");
+      await writer.write(new Uint8Array([3])); await wait(400);
+      await writer.write(new Uint8Array([4])); await wait(1500);
+      if (!fwOk) { await writer.write(enc.encode("V\n")); await wait(600); }
+    }
+    if (!fwOk) picoLine("[strona] brak odpowiedzi programu – odłącz i podłącz kabel Pico, potem połącz jeszcze raz");
     port.addEventListener("disconnect", () => { writer = null; $("#state").textContent = "odłączono"; });
   } catch (e) { $("#state").textContent = e.message; }
 };
+let fwOk = false;
+// wszystko, co Pico odpisuje (poza odczytem baterii) – do okienka, żeby było widać błędy
+function picoLine(t) { const el = $("#picoLog"); el.textContent = (el.textContent + t + "\n").split("\n").slice(-12).join("\n"); el.scrollTop = 1e9; }
 // odpowiedzi z Pico (np. "B 5.12") + pytanie o baterię co 2 s
 async function readLoop(port) {
   const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader(); let buf = "";
@@ -111,9 +123,9 @@ async function readLoop(port) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         const m = line.match(/^B\s+([\d.]+)/);
         if (m) showBat(parseFloat(m[1]));
+        if (line && !/^B\s/.test(line)) picoLine(line);
         const v = line.match(/ROBOT PICO v([\d.]+)/);
-        if (v) { $("#fw").textContent = `program na Pico: v${v[1]} ✓`; $("#fw").style.color = "#9be29b"; }
-        else if (/Traceback|Error|>>>/.test(line)) { $("#fw").textContent = "⚠ Pico: " + line.slice(0, 80); $("#fw").style.color = "#ff9f1c"; }
+        if (v) { fwOk = true; $("#fw").textContent = `program na Pico: v${v[1]} ✓`; $("#fw").style.color = "#9be29b"; }
       }
     }
   } catch (e) { /* odłączono */ } finally { clearInterval(ask); }
