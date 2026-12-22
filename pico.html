@@ -33,7 +33,8 @@
   <section>
     <div class="row">
       <button id="btnConnect" class="primary">Połącz z Pico</button>
-      <span id="state">nie połączono</span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
+      <span id="state">nie połączono</span>
+      <span id="bat" class="dim"></span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
     </div>
     <p class="dim">Pierwszy test: <b>koła w powietrzu</b> (robot na pudełku), włącznik baterii włączony.</p>
   </section>
@@ -87,9 +88,33 @@ $("#btnConnect").onclick = async () => {
     const port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 }); writer = port.writable.getWriter();
     $("#state").textContent = "połączono ✓";
+    readLoop(port);
     port.addEventListener("disconnect", () => { writer = null; $("#state").textContent = "odłączono"; });
   } catch (e) { $("#state").textContent = e.message; }
 };
+// odpowiedzi z Pico (np. "B 5.12") + pytanie o baterię co 2 s
+async function readLoop(port) {
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader(); let buf = "";
+  const ask = setInterval(() => { if (writer) writer.write(enc.encode("B\n")).catch(() => {}); }, 2000);
+  try {
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += value; let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/^B\s+([\d.]+)/);
+        if (m) showBat(parseFloat(m[1]));
+      }
+    }
+  } catch (e) { /* odłączono */ } finally { clearInterval(ask); }
+}
+// 4 x NiMH: ~5,6 V świeżo naładowane, 4,8 V nominalnie, ~4,0 V rozładowane (pod obciążeniem napięcie chwilowo spada)
+function showBat(v) {
+  if (v < 1) { $("#bat").textContent = "· bateria: brak pomiaru (wyłączona lub bez dzielnika)"; return; }
+  const pct = Math.max(0, Math.min(100, Math.round(((v - 4.0) / (5.4 - 4.0)) * 100)));
+  $("#bat").textContent = `· bateria: ${v.toFixed(2)} V (~${pct}%)` + (v < 4.4 ? " ⚠ naładuj" : "");
+  $("#bat").style.color = v < 4.4 ? "#ff5c5c" : "#9be29b";
+}
 const speed = () => Number($("#speed").value);
 $("#speed").oninput = () => ($("#speedV").textContent = speed() + "%");
 const MOVE = { fwd: [1, 1], back: [-1, -1], left: [-0.7, 0.7], right: [0.7, -0.7], stop: [0, 0] };

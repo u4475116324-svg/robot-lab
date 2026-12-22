@@ -4,15 +4,17 @@
 # Bezpiecznik: jeśli przez 0,5 s nie przyjdzie żadne polecenie, silniki stają.
 #
 # Połączenia (jak na schemacie):
-#   lewy silnik  – GP6 i GP7 (nóżki 9 i 10)
-#   prawy silnik – GP4 i GP5 (nóżki 6 i 7)
+#   lewy silnik  – GP4 i GP5 (nóżki 6 i 7)
+#   prawy silnik – GP6 i GP7 (nóżki 9 i 10)
 #   (tak jest połączone w robocie – sprawdzone testem 22.12; inne niż na pierwszym schemacie)
+# Pomiar baterii (opcjonalny): dzielnik 2 x 10 kΩ – plus baterii (za włącznikiem) -> 10k -> GP26 (nóżka 31) -> 10k -> GND.
+#   Polecenie "B" odsyła napięcie, np. "B 5.12".
 #   VCC modułu = 3V3(OUT) (pin 36), GND modułu = GND (pin 3) + minus koszyka baterii
 
 import sys
 import select
 import time
-from machine import Pin, PWM
+from machine import Pin, PWM, ADC
 
 # ---------- ustawienia do dopasowania po pierwszym teście ----------
 INVERT_L = False   # lewe koło kręci się odwrotnie? zmień na True (albo zamień 2 przewody silnika)
@@ -22,13 +24,22 @@ GAIN_R = 1.00
 MIN_START = 25     # % – poniżej tego silnik buczy zamiast ruszyć; małe polecenia są podbijane do tej wartości
 TIMEOUT_MS = 500   # bez polecenia dłużej niż tyle – stop
 PWM_HZ = 20000     # 20 kHz – silniki nie piszczą
+BAT_DIV = 2.0      # dzielnik 10k/10k dzieli napięcie przez 2
+BAT_CAL = 1.00     # korekta: jeśli miernik pokazuje 5,00 V, a robot 4,90 V – ustaw 5.00/4.90
 
-pins_l = (PWM(Pin(6)), PWM(Pin(7)))
-pins_r = (PWM(Pin(4)), PWM(Pin(5)))
+pins_l = (PWM(Pin(4)), PWM(Pin(5)))
+pins_r = (PWM(Pin(6)), PWM(Pin(7)))
 for p in pins_l + pins_r:
     p.freq(PWM_HZ)
 
 led = Pin("LED", Pin.OUT)
+bat_adc = ADC(26)
+
+
+def battery():
+    """Napięcie baterii w woltach (średnia z 16 pomiarów)."""
+    raw = sum(bat_adc.read_u16() for _ in range(16)) / 16
+    return raw / 65535 * 3.3 * BAT_DIV * BAT_CAL
 FULL = 65535
 
 
@@ -68,7 +79,7 @@ poll.register(sys.stdin, select.POLLIN)
 buf = ""
 last_cmd = time.ticks_ms()
 stopped = True
-print("ROBOT PICO gotowy: M <lewy> <prawy>")
+print("ROBOT PICO gotowy: M <lewy> <prawy>, B = bateria")
 
 while True:
     while poll.poll(0):
@@ -76,7 +87,9 @@ while True:
         if ch in "\r\n":
             line, buf = buf.strip(), ""
             parts = line.split()
-            if len(parts) == 3 and parts[0].upper() == "M":
+            if len(parts) == 1 and parts[0].upper() == "B":
+                print("B %.2f" % battery())
+            elif len(parts) == 3 and parts[0].upper() == "M":
                 try:
                     l = max(-100, min(100, int(float(parts[1]))))
                     r = max(-100, min(100, int(float(parts[2]))))

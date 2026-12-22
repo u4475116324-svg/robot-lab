@@ -70,5 +70,5 @@ Najważniejsze testy:
 
 ## Pico (silniki)
 - `firmware/main.py` – program MicroPython dla Raspberry Pi Pico 2: polecenia `M <lewy> <prawy>` (−100…100) przez USB,
-  stop po 0,5 s bez poleceń. Piny (jak połączono w robocie): lewy silnik GP6/GP7, prawy GP4/GP5 (moduł DFRobot HR8833).
+  stop po 0,5 s bez poleceń. Piny (jak połączono w robocie): lewy silnik GP4/GP5, prawy GP6/GP7 (moduł DFRobot HR8833). Bateria: dzielnik 10k/10k na GP26, polecenie `B`.
 - `pico.html` – strona testu silników (Web Serial, Chrome na laptopie lub telefonie).
