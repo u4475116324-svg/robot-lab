@@ -4,8 +4,9 @@
 # Bezpiecznik: jeśli przez 0,5 s nie przyjdzie żadne polecenie, silniki stają.
 #
 # Połączenia (jak na schemacie):
-#   lewy silnik  – kanał A modułu HR8833: IA1 = GP2 (pin 4), IA2 = GP3 (pin 5)
-#   prawy silnik – kanał B modułu HR8833: IB1 = GP4 (pin 6), IB2 = GP5 (pin 7)
+#   lewy silnik  – GP6 i GP7 (nóżki 9 i 10)
+#   prawy silnik – GP4 i GP5 (nóżki 6 i 7)
+#   (tak jest połączone w robocie – sprawdzone testem 22.12; inne niż na pierwszym schemacie)
 #   VCC modułu = 3V3(OUT) (pin 36), GND modułu = GND (pin 3) + minus koszyka baterii
 
 import sys
@@ -22,7 +23,7 @@ MIN_START = 25     # % – poniżej tego silnik buczy zamiast ruszyć; małe pol
 TIMEOUT_MS = 500   # bez polecenia dłużej niż tyle – stop
 PWM_HZ = 20000     # 20 kHz – silniki nie piszczą
 
-pins_l = (PWM(Pin(2)), PWM(Pin(3)))
+pins_l = (PWM(Pin(6)), PWM(Pin(7)))
 pins_r = (PWM(Pin(4)), PWM(Pin(5)))
 for p in pins_l + pins_r:
     p.freq(PWM_HZ)
