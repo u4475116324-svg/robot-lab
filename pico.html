@@ -33,7 +33,7 @@
   <section>
     <div class="row">
       <button id="btnConnect" class="primary">Połącz z Pico</button>
-      <span id="state">nie połączono</span>
+      <span id="state">nie połączono</span></div><p class="dim">W okienku wyboru wybierz port Pico (np. „USB Serial Device (COM4)” / „Urządzenie szeregowe USB”). Pusta lista? Zamknij Thonny i odłącz/podłącz kabel.</p><div>
     </div>
     <p class="dim">Pierwszy test: <b>koła w powietrzu</b> (robot na pudełku), włącznik baterii włączony.</p>
   </section>
@@ -84,7 +84,7 @@ async function send(l, r) {
 $("#btnConnect").onclick = async () => {
   if (!("serial" in navigator)) { $("#state").textContent = "ta przeglądarka nie ma Web Serial (użyj Chrome)"; return; }
   try {
-    const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2e8a }] });
+    const port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 }); writer = port.writable.getWriter();
     $("#state").textContent = "połączono ✓";
     port.addEventListener("disconnect", () => { writer = null; $("#state").textContent = "odłączono"; });
