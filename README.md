@@ -67,3 +67,8 @@ Najważniejsze testy:
 ## Licencje
 
 `vendor/ultralytics-yolo` to biblioteka [@ultralytics/yolo](https://www.npmjs.com/package/@ultralytics/yolo) (AGPL-3.0), modele YOLO26 – Ultralytics (AGPL-3.0). Do użytku prywatnego bez ograniczeń.
+
+## Pico (silniki)
+- `firmware/main.py` – program MicroPython dla Raspberry Pi Pico 2: polecenia `M <lewy> <prawy>` (−100…100) przez USB,
+  stop po 0,5 s bez poleceń. Piny: lewy silnik IA1=GP2, IA2=GP3; prawy IB1=GP4, IB2=GP5 (moduł DFRobot HR8833).
+- `pico.html` – strona testu silników (Web Serial, Chrome na laptopie lub telefonie).

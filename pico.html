@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot – test silników (Pico)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: #0d1014; color: #e6e9ee; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .dim { color: #9aa3ad; font-size: 14px; }
+  section { background: #151a20; border: 1px solid #222a33; border-radius: 12px; padding: 14px; margin: 12px 0; }
+  button { font: inherit; color: #e6e9ee; background: #222a33; border: 1px solid #333d48; border-radius: 10px; padding: 10px 14px; cursor: pointer; touch-action: none; user-select: none; }
+  button:active, button.on { background: #2f6f4f; border-color: #3ddc84; }
+  button.primary { background: #1f4f8f; border-color: #4da3ff; }
+  button.stop { background: #6b1f1f; border-color: #ff5c5c; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 320px; margin: 8px auto; }
+  .pad button { font-size: 26px; padding: 16px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #state { font-weight: 600; }
+  #sent { font-family: ui-monospace, monospace; color: #9be29b; min-height: 1.4em; }
+  input[type=range] { width: 200px; }
+  ol { padding-left: 20px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Test silników przez Pico</h1>
+  <p class="dim">Strona wysyła do Pico polecenia „M lewy prawy” (−100…100). Działa w Chrome na laptopie i na telefonie (kabel USB).
+    Na Pico musi działać program <b>main.py</b>, a Thonny musi być zamknięty (inaczej port jest zajęty).</p>
+
+  <section>
+    <div class="row">
+      <button id="btnConnect" class="primary">Połącz z Pico</button>
+      <span id="state">nie połączono</span>
+    </div>
+    <p class="dim">Pierwszy test: <b>koła w powietrzu</b> (robot na pudełku), włącznik baterii włączony.</p>
+  </section>
+
+  <section>
+    <h2 style="font-size:17px;margin:0 0 6px">1. Każde koło osobno</h2>
+    <p class="dim">Trzymaj przycisk – koło się kręci, puść – stop. „Przód” ma kręcić tak, żeby robot jechał do przodu.
+      Jeśli kręci odwrotnie: w main.py ustaw INVERT_L / INVERT_R na True (albo zamień 2 przewody tego silnika).</p>
+    <div class="row">
+      <button data-l="50" data-r="0">Lewe – przód</button>
+      <button data-l="-50" data-r="0">Lewe – tył</button>
+      <button data-l="0" data-r="50">Prawe – przód</button>
+      <button data-l="0" data-r="-50">Prawe – tył</button>
+    </div>
+  </section>
+
+  <section>
+    <h2 style="font-size:17px;margin:0 0 6px">2. Jazda</h2>
+    <div class="row"><label>Prędkość <input type="range" id="speed" min="20" max="100" value="50"></label> <span id="speedV">50%</span></div>
+    <div class="pad">
+      <span></span><button data-move="fwd">↑</button><span></span>
+      <button data-move="left">↺</button><button class="stop" data-move="stop">■</button><button data-move="right">↻</button>
+      <span></span><button data-move="back">↓</button><span></span>
+    </div>
+    <p class="dim">Na laptopie działają też strzałki na klawiaturze (albo W A S D), spacja = stop.</p>
+    <div id="sent"></div>
+  </section>
+
+  <section>
+    <h2 style="font-size:17px;margin:0 0 6px">3. Co sprawdzić</h2>
+    <ol class="dim">
+      <li>Każde koło: przód/tył zgodnie z napisem.</li>
+      <li>Najmniejsza prędkość, przy której oba koła ruszają (suwak) – jeśli przy 20–30% tylko buczą, zwiększ MIN_START w main.py.</li>
+      <li>Na podłodze, „↑” przez 2–3 m: jeśli robot ściąga w bok, zmniejsz GAIN szybszego koła (np. 0.95).</li>
+      <li>Puść przycisk albo odłącz kabel – robot ma stanąć najpóźniej po pół sekundy.</li>
+    </ol>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let writer = null, held = null, timer = null;
+const enc = new TextEncoder();
+async function send(l, r) {
+  $("#sent").textContent = `M ${l} ${r}`;
+  if (!writer) return;
+  try { await writer.write(enc.encode(`M ${l} ${r}\n`)); } catch (e) { $("#state").textContent = "błąd zapisu: " + e.message; writer = null; }
+}
+$("#btnConnect").onclick = async () => {
+  if (!("serial" in navigator)) { $("#state").textContent = "ta przeglądarka nie ma Web Serial (użyj Chrome)"; return; }
+  try {
+    const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2e8a }] });
+    await port.open({ baudRate: 115200 }); writer = port.writable.getWriter();
+    $("#state").textContent = "połączono ✓";
+    port.addEventListener("disconnect", () => { writer = null; $("#state").textContent = "odłączono"; });
+  } catch (e) { $("#state").textContent = e.message; }
+};
+const speed = () => Number($("#speed").value);
+$("#speed").oninput = () => ($("#speedV").textContent = speed() + "%");
+const MOVE = { fwd: [1, 1], back: [-1, -1], left: [-0.7, 0.7], right: [0.7, -0.7], stop: [0, 0] };
+function lr(btn) {
+  if (btn.dataset.move) { const [a, b] = MOVE[btn.dataset.move]; return [Math.round(a * speed()), Math.round(b * speed())]; }
+  return [Number(btn.dataset.l), Number(btn.dataset.r)];
+}
+// trzymanie przycisku = polecenie co 100 ms (Pico samo staje po 0,5 s bez poleceń)
+function start(getLR, el) {
+  stop(); held = el; if (el) el.classList.add("on");
+  const tick = () => { const [l, r] = getLR(); send(l, r); };
+  tick(); timer = setInterval(tick, 100);
+}
+function stop() {
+  if (timer) clearInterval(timer); timer = null;
+  if (held) held.classList.remove("on"); held = null; send(0, 0);
+}
+document.querySelectorAll("button[data-l], button[data-move]").forEach((b) => {
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); start(() => lr(b), b); });
+  b.addEventListener("pointerup", stop); b.addEventListener("pointercancel", stop);
+});
+const KEYS = { ArrowUp: "fwd", w: "fwd", ArrowDown: "back", s: "back", ArrowLeft: "left", a: "left", ArrowRight: "right", d: "right" };
+let keyDown = null;
+addEventListener("keydown", (e) => {
+  if (e.key === " ") { e.preventDefault(); keyDown = null; stop(); return; }
+  const m = KEYS[e.key]; if (!m || keyDown === m) return; e.preventDefault(); keyDown = m;
+  start(() => { const [a, b] = MOVE[m]; return [Math.round(a * speed()), Math.round(b * speed())]; }, document.querySelector(`[data-move=${m}]`));
+});
+addEventListener("keyup", (e) => { if (KEYS[e.key] && KEYS[e.key] === keyDown) { keyDown = null; stop(); } });
+addEventListener("blur", stop);
+</script>
+</body>
+</html>
