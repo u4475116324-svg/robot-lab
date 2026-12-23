@@ -1,19 +1,20 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.3";
-import { GridMap } from "./map.js?v=0.8.3";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.3";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.3";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.3";
-import { StallGuard } from "./stall.js?v=0.8.3";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.3";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.4";
+import { GridMap } from "./map.js?v=0.8.4";
+import { TurnModel } from "./turn.js?v=0.8.4";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, PoseLeash, judgeView, freeAhead } from "./xr.js?v=0.8.4";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.4";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.4";
+import { StallGuard } from "./stall.js?v=0.8.4";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.4";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.3";
+const VERSION = "0.8.4";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -369,15 +370,29 @@ async function connectPico() {
     $("#picoState").textContent = `Pico: połączone (${link.kind === "usb" ? "USB" : "port"})`; log("pico", { state: "connected", kind: link.kind });
   } catch (e) { $("#picoState").textContent = "Pico: " + e.message; log("pico", { state: "error", err: e.message }); }
 }
-function sendMotors(move, motors = null) {
+// pulse (ms): krótki obrót – po tylu ms sami wysyłamy stop, dokładniej niż klatka obrazu; hold: „stop” z czekania na koniec impulsu nie może go przerwać
+let pulseTimer = 0, pulseUntil = 0;
+function sendMotors(move, motors = null, { pulse = 0, hold = false } = {}) {
   if (!serialWriter) return;
-  const now = performance.now(), key = move + (motors ? `${motors.l.toFixed(2)},${motors.r.toFixed(2)}` : ""); if (now - lastSerial < 45 && key === lastSerialKey) return; lastSerial = now; lastSerialKey = key;
+  const now = performance.now(); if (hold && now < pulseUntil) return;
+  if (pulseTimer) { clearTimeout(pulseTimer); pulseTimer = 0; pulseUntil = 0; }
+  const key = move + (motors ? `${motors.l.toFixed(2)},${motors.r.toFixed(2)}` : "") + (pulse || ""); if (now - lastSerial < 45 && key === lastSerialKey && !pulse) return; lastSerial = now; lastSerialKey = key;
   const m0 = motors || MOVES[move] || MOVES.stop;   // jazda ciągła podaje dokładne moce kół
   // prędkość z ustawień: część „do przodu” i część „obrót” skalowane osobno (domyślnie 60 i 40 = jak w tabeli ruchów)
   const v = (m0.l + m0.r) / 2 * (settings.driveSpeed / 60), w = (m0.l - m0.r) / 2 * (settings.turnSpeed / 40);
   const m = { l: Math.max(-1, Math.min(1, v + w)), r: Math.max(-1, Math.min(1, v - w)) };
-  lastMotors = m;
+  lastMotors = m; if (brain.turn) brain.turn.command(now, m.l, m.r, pulse); leash.motors(now, m.l, m.r);
   serialWriter.write(new TextEncoder().encode(`M ${Math.round(m.l * 100)} ${Math.round(m.r * 100)}\n`)).catch(() => {});
+  if (pulse) { pulseUntil = now + pulse; pulseTimer = setTimeout(() => { pulseTimer = 0; pulseUntil = 0; lastMotors = { l: 0, r: 0 }; lastSerialKey = "stop"; if (serialWriter) serialWriter.write(new TextEncoder().encode("M 0 0\n")).catch(() => {}); }, pulse); }
+}
+// model obrotu osobno dla trybu z ARCore i bez (inne opóźnienie); to, czego się nauczył, zostaje w telefonie
+const TURN_KEY = "robot-turn-", TURN0 = { ar: { tau: 0.2, lag: 0.2 }, cam: { tau: 0.05, lag: 0.1 } };
+let leash = new PoseLeash(), leashAt = 0, leashLogAt = 0, turnMode = "", turnSavedAt = 0;
+function useTurnModel(now) {
+  const mode = !serialWriter ? "" : arRunning ? "ar" : "cam";
+  if (mode !== turnMode) { turnMode = mode; let sv = {}; try { sv = JSON.parse(localStorage.getItem(TURN_KEY + mode)) || {}; } catch {} brain.turn = mode ? new TurnModel({ ...TURN0[mode], ...sv }) : null; }
+  if (!brain.turn) return; const T = brain.turn; T.scale = settings.turnSpeed / 40;
+  if (T.last && now - turnSavedAt > 3000) { turnSavedAt = now; log("turn-fit", { real: +T.last.real.toFixed(1), pred: +T.last.pred.toFixed(1), k: Math.round(T.k), tau: +T.tau.toFixed(3), min: T.minPulse }); T.last = null; localStorage.setItem(TURN_KEY + mode, JSON.stringify({ k: T.k, tau: T.tau, minPulse: T.minPulse })); }
 }
 
 /* ---------- modele ---------- */
@@ -431,6 +446,7 @@ function decide(now) {
     if (arRunning && lastPose) { poseHist.push([now, lastPose.x, lastPose.z]); while (poseHist.length > 2 && now - poseHist[1][0] >= 1100) poseHist.shift(); if (now - poseHist[0][0] >= 1000) moved = Math.hypot(lastPose.x - poseHist[0][1], lastPose.z - poseHist[0][2]); }
     if (!arRunning || moved != null) stalled = stall.update(now, lastMotors, sensors.yaw, { moved, gyro: arRunning || sensors.source !== "brak" });
   }
+  useTurnModel(now);
   const res = brain.update({ dets: lastDets, detsFresh, stalled, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
   lastMoveSent = res.move;
   lastRes = res;
@@ -445,9 +461,9 @@ function decide(now) {
     else if (/Znalazłeś mnie/.test(res.say)) { setMood("surprised", 1200); later(1200, () => setMood("happy", 2000)); }
     else if (/Utknąłem|Nie znam drogi|Nie mogę|zgubiłem/i.test(res.say)) setMood("confused", 3000);
   }
-  cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors);
+  cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors, res);
   if (++cycleLogN % 3 === 0 || res.move !== lastLoggedMove || res.say) { lastLoggedMove = res.move; log("cycle", {
-    state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
+    state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, ...(res.pulse ? { pulse: res.pulse } : {}), front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null, d.bot != null ? +d.bot.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
@@ -547,7 +563,7 @@ async function startArMode(hand = false, play = false) {
   if (!map.places.baza) map.setPlace("baza", 0, 0);
   brain.setMap(map); floorState = {}; trackOk = true;
   fix = new PoseFix(); prevRaw = prevFixed = null; recoverUntil = mapPauseUntil = 0; fixStat = { jumps: 0, matches: 0, glitches: 0 };
-  verifying = false; guard = new PoseGuard(); glitch = null; snaps = []; lastSnapAt = 0; lastGoodPose = null;
+  verifying = false; guard = new PoseGuard(); leash = new PoseLeash(); leashAt = 0; glitch = null; snaps = []; lastSnapAt = 0; lastGoodPose = null;
   ar = new ARSession({ root: $("#ui"), onFrame: onArFrame, onEnd: onArEnd });
   ar.flipY = settings.flipY;
   try { await ar.start(); }
@@ -736,7 +752,13 @@ function onArFrameInner(f) {
   const raw = f.pose;
   if (f.lost) lastLostAt = now;
   // --- strażnik: pozycja nie może „lecieć” szybciej niż idzie człowiek (np. drzwi przesunięte przed kamerą)
-  const ge = guard.update(raw, now, f.lost);
+  const onLeash = !!serialWriter && !handMode, dtL = Math.min(0.5, (now - (leashAt || now)) / 1000); leashAt = now;
+  const ge = onLeash ? null : guard.update(raw, now, f.lost);
+  if (onLeash && prevFixed) {   // robot na silnikach: pozycja może zmieniać się tylko tak, jak na to pozwalają komendy
+    const fl = leash.flips, q = leash.limit(prevFixed, fix.pose(raw), now, dtL); if (q) fix.anchor(raw, q);
+    if (leash.flips > fl) log("pose-flip", { n: leash.flips });
+    if (now - leashLogAt > 5000) { leashLogAt = now; if (leash.cut > 0.05 || leash.carried) log("leash", { cut: +leash.cut.toFixed(2), carried: leash.carried }); leash.cut = 0; }
+  }
   if (f.lost !== trackWasLost) { log(f.lost ? "track-lost" : "track-ok", trackWasLost ? { ms: Math.round(now - lostSince) } : {}); trackWasLost = f.lost; if (f.lost) lostSince = now; }
   if (ge === "reloc" || ge === "jump") {
     // ARCore sam poprawił pozycję (np. po chwilowej utracie śledzenia) – ufamy mu, ale zanim znów coś wpiszemy,
@@ -775,7 +797,7 @@ function onArFrameInner(f) {
   // od tej chwili wszystko w układzie mapy (poprawiona pozycja)
   const rawSample = f.sampleDepth;
   f = { ...f, pose, sampleDepth: (c, r, sk) => fix.pts3(rawSample(c, r, sk)), rawPose: raw };
-  lastPose = pose; sensors.yaw = (-pose.heading * 180) / Math.PI;
+  lastPose = pose; sensors.yaw += (wrapA(-pose.heading - (sensors.yaw * Math.PI) / 180) * 180) / Math.PI;   // bez przeskoku na ±180° (obroty „o 120°” kończyły się wtedy za wcześnie)
   if (mapOk && !(map.hand && !handMode)) map.addTrail(pose.x, pose.z);   // ślad przejazdu: miejsce pod robotem jest na pewno wolne
   // YOLO na obrazie z AR (gdy poprzednia detekcja skończona i VLM nie myśli)
   // ramki ludzi i kota (z zapasem) – tych miejsc nie wpisujemy na mapę jako przeszkód
@@ -817,7 +839,7 @@ function onArFrameInner(f) {
             arFront = { front: Math.max(sc.front, prev), raw: sc.front, scan: sc, sure: z.sure, t: grabAt, ...fixAt.pt(snap.m[12], snap.m[14]), h: Math.atan2(-snap.m[8], snap.m[10]) + fixAt.th };
             const fl = snap.m[13] - c.camHeight, half = (c.hfovDeg / 2) * Math.PI / 180, ppl = r.boxes.map((b) => [((b.x1 / srcW) * 2 - 1) * half - 0.06, ((b.x2 / srcW) * 2 - 1) * half + 0.06]);
             const pts = fixAt.pts3(localToWorld(sc.pts, snap, fl, (X, F) => { const az = Math.atan2(X, F); return ppl.some((p) => az > p[0] && az < p[1]) || Math.hypot(X, F) > 3; }));
-            if (z.sure && !f.lost && !verifying && performance.now() > mapPauseUntil && fixAt.th === fix.th && fixAt.tx === fix.tx) mapUpdate(pts, camAt, false, { floorY: fl });
+            if (z.sure && !f.lost && !verifying && performance.now() > mapPauseUntil && Math.abs(fixAt.th - fix.th) < 0.03 && Math.hypot(fixAt.tx - fix.tx, fixAt.tz - fix.tz) < 0.06) mapUpdate(pts, camAt, false, { floorY: fl });
             depthModelN++; arStat.depth++;
           }
         }

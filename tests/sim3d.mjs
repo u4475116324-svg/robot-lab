@@ -3,6 +3,7 @@
 // głębi: 1/model = a + b/prawda, a i b inne w każdym widoku (bliska podłoga „2–3 m”, daleka ściana „3–6 m”). yaw° w lewo, 0 = patrzy w -z.
 import { Brain, CLS, floorScan, floorFit, FitTracker } from "../js/brain.js";
 import { StallGuard } from "../js/stall.js";
+import { TurnModel } from "../js/turn.js";
 const D2R = Math.PI / 180, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
 export const box = (x0, x1, z0, z1, y0, y1, name = "") => ({ x0, x1, z0, z1, y0, y1, name });
 export function chair(x, z, r = 0.2) { const L = 0.02, b = [box(x - r, x + r, z - r, z + r, 0.43, 0.47, "krzesło"), box(x - r, x + r, z + r - 0.03, z + r, 0.47, 0.9, "krzesło")];
@@ -68,7 +69,7 @@ export class World {
   }
   step(m, dt) {
     const p = (x) => (Math.abs(x) < 0.02 ? 0 : Math.sign(x) * (0.25 + 0.75 * Math.min(1, Math.abs(x)))), k = 0.5, v = (m.l + m.r) / 2 * k, w = (m.l - m.r) / 2 * k;
-    const want = -p(w) * (this.real ? 430 : 330) * this.turnK * (Math.abs(v) > 0.05 ? 0.35 : 1); this.wv = this.real ? this.wv + (want - this.wv) * 0.5 : want; this.r.yaw += this.wv * dt; const s = p(v) * 0.6 * this.speedK * dt, y = this.r.yaw * D2R, nx = this.r.x - Math.sin(y) * s, nz = this.r.z - Math.cos(y) * s, R = this.robotR;
+    const want = -p(w) * (this.real ? 430 : 330) * this.turnK * (Math.abs(v) > 0.05 ? 0.35 : 1); this.wv = this.real ? this.wv + (want - this.wv) * (this.lag ? Math.min(1, dt / this.lag) : 0.5) : want; this.r.yaw += this.wv * dt; const s = p(v) * 0.6 * this.speedK * dt, y = this.r.yaw * D2R, nx = this.r.x - Math.sin(y) * s, nz = this.r.z - Math.cos(y) * s, R = this.robotR;
     const col = [...this.boxes, this.person()].some((b) => b.y0 < this.robotH && nx > b.x0 - R && nx < b.x1 + R && nz > b.z0 - R && nz < b.z1 + R);
     if (col) { this.bumps++; } else { this.r.x = nx; this.r.z = nz; }
     const l = this.path[this.path.length - 1]; if (!l || Math.hypot(l[0] - this.r.x, l[1] - this.r.z) > 0.1) this.path.push([+this.r.x.toFixed(2), +this.r.z.toFixed(2)]);
@@ -78,11 +79,13 @@ export class World {
   under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
 }
 // przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
-export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1 } = {}) {
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1, act = null, turn = false } = {}) {
   const c = { useMind: false, hfovDeg: 51.1, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
   const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
   const guard = new StallGuard(); let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
+  // act: { tau, lag } – silniki z opóźnieniem jak w robocie; turn: mózg z modelem obrotu
+  const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (turn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
   says.push(b.command(cmd, 0, W.r.yaw));
   const st0 = b.state;
   for (let i = 0; i < maxS * 20 && b.state === st0; i++) {
@@ -97,7 +100,11 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall 
     let stalled = null; if (stall) { if (i % 3 === 0) guard.frame(W.image(), 48, 64, t, W.r.yaw); stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
     const r = b.update({ dets, detsFresh: dF, stalled, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
     if (r.say) says.push(r.say); for (const e of b.drainEvents()) evs.push({ t, ...e });
-    const m = r.motors || { l: MV[r.move][0], r: MV[r.move][1] }; if (onStep) onStep(b, r, t, W); const p0 = [W.r.x, W.r.z, W.r.yaw]; W.step(m, 0.05); last = { l: m.l / 2, r: m.r / 2 };
+    const m = r.motors || { l: MV[r.move][0], r: MV[r.move][1] }; if (onStep) onStep(b, r, t, W); const p0 = [W.r.x, W.r.z, W.r.yaw]; if (act) {
+      if (!(r.hold && pulseEnd > t)) { while (aq.at(-1)[0] >= t) aq.pop(); aq.push([t, m.l, m.r]); pulseEnd = 0; if (r.pulse) { pulseEnd = t + r.pulse; aq.push([pulseEnd, 0, 0]); } if (b.turn) { const v = (m.l + m.r) / 4, w = (m.l - m.r) / 2 * 0.75; b.turn.command(t, v + w, v - w, r.pulse); } }
+      for (let q = 0; q < 5; q++) { let c = aq[0]; for (const e of aq) if (e[0] <= t + q * 10 - act.tau * 1000) c = e; W.step({ l: c[1], r: c[2] }, 0.01); }
+    } else W.step(m, 0.05);
+    last = { l: m.l / 2, r: m.r / 2 };
     still = Math.hypot(W.r.x - p0[0], W.r.z - p0[1]) + Math.abs(W.r.yaw - p0[2]) * 0.01 < 1e-4 && (last.l || last.r) ? still + 50 : 0;
   }
   return { b, says, evs, t: t / 1000, fitErr: scales, falseStall, realStall };

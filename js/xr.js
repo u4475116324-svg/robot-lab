@@ -263,6 +263,20 @@ function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a
 //  - "jump": pojedynczy skok bez utraty śledzenia – też zwykle poprawka ARCore (ufamy, tylko krótka pauza mapy),
 //  - "start"/"end": „lot” – pozycja przez dłuższą chwilę szybsza niż idzie człowiek (np. drzwi przed kamerą);
 //    to błąd, który trzeba skleić z ostatnią dobrą pozycją.
+// Smycz na pozycję ARCore, gdy znamy komendy silników: robot, który stoi, nie może się przesuwać (w logu „przejechał” 30 m, stojąc, gdy duży model
+// zabrał ARCore klatki), a kierunek nie może przeskoczyć o 171° w jednej klatce. Zwraca dozwoloną pozycję; resztę wchłania PoseFix.anchor.
+export class PoseLeash {
+  constructor() { this.y0 = null; this.upT = 0; this.carried = false; this.cut = 0; this.flips = 0; this.driveT = this.turnT = -1e9; this.prevY = null; }
+  motors(now, l, r) { if (Math.abs(l + r) > 0.05) this.driveT = now; if (Math.abs(l) > 0.02 || Math.abs(r) > 0.02) this.turnT = now; }
+  limit(prev, cand, now, dt) {
+    if (this.prevY == null) { this.prevY = this.y0 = cand.y; }
+    const dy = cand.y - this.prevY; this.prevY = cand.y; if (Math.abs(dy) > 0.08 || dt > 0.13) this.y0 += dy; else if (!this.carried) this.y0 += Math.max(-0.02 * dt, Math.min(0.02 * dt, cand.y - this.y0));   // skok wysokości to błąd ARCore, płynne podniesienie to ręka
+    if (cand.y - this.y0 > 0.12) { if (!this.upT) this.upT = now; if (now - this.upT > 300) this.carried = true; } else if (cand.y - this.y0 < 0.06) { this.upT = 0; this.carried = false; }
+    const v = this.carried ? 3 : now - this.driveT < 800 ? 0.7 : now - this.turnT < 800 ? 0.15 : 0.02, dx = cand.x - prev.x, dz = cand.z - prev.z, d = Math.hypot(dx, dz), max = v * Math.min(dt, 0.3);
+    let h = cand.heading, dh = wrapA(h - prev.heading), k = d > max ? max / d : 1; if (Math.abs(dh) > Math.max(0.45, 7 * dt)) { h = prev.heading; this.flips++; k = Math.min(k, 0); }
+    this.cut += d * (1 - k); return k === 1 && h === cand.heading ? null : { x: prev.x + dx * k, y: cand.y, z: prev.z + dz * k, heading: h };
+  }
+}
 export class PoseGuard {
   constructor({ maxSpeed = 1.8, maxStep = 0.3, calmSpeed = 0.8, calmMs = 1000 } = {}) {
     Object.assign(this, { maxSpeed, maxStep, calmSpeed, calmMs }); this.hist = []; this.prev = null; this.active = false; this.since = 0; this.calmSince = 0; this.lostAt = -1e9;

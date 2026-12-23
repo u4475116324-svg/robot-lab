@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.3";
+import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.4";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -348,18 +348,21 @@ export class Brain {
   /* inp: { dets, scan, yaw (° CCW), pose? {x, z, heading (rad, + w prawo)} } */
   update(inp, now) {
     let need = null;
-    this.detail = null; this.motor = null;
+    this.detail = null; this.motor = null; this.pulse = 0; this.hold = false;
     this.prevOut = this.lastOut || null;
     const out = (move, say = null, done = false) => {
       this.lastOut = { move, motors: this.motor };
       if (!say && this.navSay) { say = this.navSay; } this.navSay = null;
       if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
-      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null, motors: this.motor || null };
+      return { move, say, pulse: this.pulse, hold: this.hold, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null, motors: this.motor || null };
     };
     this._need = (n) => (need = n);
     // prędkość obrotu i kąt, na którym robot naprawdę stanie (silniki i opóźnienie: w logu przestrzeliwał o 8–17°)
     { const y = inp.yaw || 0, p = this.yawP; if (p && now > p.t && now - p.t < 400) { const r = (y - p.y) / ((now - p.t) / 1000); this.yawRate = 0.5 * (this.yawRate || 0) + 0.5 * Math.max(-300, Math.min(300, r)); } else this.yawRate = 0; this.yawP = { y, t: now }; }
-    const yawLead = (inp.yaw || 0) + (this.cfg.turnLead || 0) * (this.yawRate || 0); this.yawLead = yawLead;
+    // kierunek, w którym robot stanie, gdy teraz puści silniki; decyzje o skręcaniu liczą się od niego (this.turn: model z opóźnieniem, gdy jest Pico)
+    const T = this.turn; if (T) T.observe(now, inp.yaw || 0);
+    const lead = T ? T.lead(now) : (this.cfg.turnLead || 0) * (this.yawRate || 0), yawLead = (inp.yaw || 0) + lead; this.yawLead = yawLead; this.now = now;
+    this.poseLead = inp.pose ? (T ? { ...inp.pose, heading: inp.pose.heading - (lead * Math.PI) / 180 } : inp.pose) : null;
     const cfg = this.cfg, scan = inp.scan, yaw = inp.yaw || 0; this.lastYaw = yaw;
     const front = scan ? scan.front : Infinity;
     const ctx = { now, inp, scan, yaw, blocked: front < cfg.stopDist, slowZone: front < cfg.slowDist || !!(scan && scan.unsure), out,   // unsure: nic nie mierzy odległości – jedź powoli
@@ -457,9 +460,9 @@ export class Brain {
           if (this.hz && this.hz.rt && now - this.target.t < 3500) { const mv = this.followPath(this.hz.rt, ctx, 0.45); if (mv !== "arrived" && mv !== "replan") { this.detail = "objeżdżam"; return out(mv); } this.hz.rt = null; }
           if (this.target.bearing != null) {
             // znamy kierunek: obróć się dokładnie tam, gdzie był, i chwilę jedź w tę stronę (czekając na detekcję)
-            const e = -wrapDeg(this.target.bearing - yaw);
+            const e = -wrapDeg(this.target.bearing - this.yawLead);
             if (el < 3000) { this.detail = "gdzie jesteś?"; if (Math.abs(e) > 8) return out(e > 0 ? "turnRightSlow" : "turnLeftSlow"); return out(ctx.blocked ? "stop" : "slow"); }
-          } else if (Math.abs(ctx.yaw - this.yawStart) < 40 && el < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
+          } else if (Math.abs(this.yawLead - this.yawStart) < 40 && el < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
         }
         if (this.sub === "approach" || this.sub === "toLastSeen" || this.sub === "reacquire") this.sub = null;   // zgubiony cel -> szukamy dalej
         return tour ? this.search(ctx, tour) : this.map ? out("stop") : this.exploreLocal(ctx);
@@ -480,7 +483,7 @@ export class Brain {
         return out(m === "forward" && ctx.slowZone ? "stop" : m);
       }
       case "manual": {
-        const el = now - this.phaseT, turned = Math.abs(yaw - this.yawStart);
+        const el = now - this.phaseT, turned = Math.abs(this.yawLead - this.yawStart);
         switch (this.sub) {
           case "forward": if (el > 1500 || ctx.blocked) return out("stop", ctx.blocked ? "Przeszkoda." : null, true); return out(ctx.slowZone ? "slow" : "forward");
           case "back": if (el > 1000) return out("stop", null, true); return out("back");
@@ -540,7 +543,7 @@ export class Brain {
       else this.sub = "next";
     }
     if (this.sub === "mindTurn") {
-      if (Math.abs(ctx.yaw - this.yawStart) < 35 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      if (Math.abs(this.yawLead - this.yawStart) < 35 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
       this.sub = "mindGo"; this.phaseT = now;
     }
     if (this.sub === "mindGo") {        // podjedź kawałek w podpowiedzianą stronę, rozejrzyj się raz, potem dalej
@@ -551,7 +554,7 @@ export class Brain {
     if (this.sub === "lookAfterMind" || this.sub === "pauseAfterMind") {
       // krótki rozgląd ±90°; VLM nie bywa pewny (mówił „kot”, a kota nie było), więc bez potwierdzenia YOLO jedziemy dalej
       const el = now - this.phaseT, dir = this.lastSide < 0 ? "turnLeft" : "turnRight";
-      if (Math.abs(ctx.yaw - this.yawStart) < 90 && el < 5000) return out(dir);
+      if (Math.abs(this.yawLead - this.yawStart) < 90 && el < 5000) return out(dir);
       this.sub = "next";
     }
     // 3) jedź do następnego miejsca
@@ -594,7 +597,7 @@ export class Brain {
     if (now - this.t0 > (tour ? 120000 : 45000)) return out("stop", "Schowany… chyba.", true);
     if (this.sub === "turnAway") {
       const personSeen = (inp.dets || []).some((d) => d.cls === CLS.person);
-      if (Math.abs(yaw - this.yawStart) < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
+      if (Math.abs(this.yawLead - this.yawStart) < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
       if (tour) {
         const spot = this.pickHideSpot(inp.pose);
         if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null; this.sub = "travel";
@@ -606,17 +609,17 @@ export class Brain {
       const r = this.navTo(this.goal, ctx);
       if (r === "arrived" || r === "noPath") {
         if (this.goal.isHideout) return out("stop", "Schowany…", true);
-        this.sub = this.cfg.useMind ? "toMind" : "final"; this.phaseT = now;
+        this.sub = "final"; this.phaseT = now; this.mindDir = 0; this.yawStart = yaw; this.finalMax = r === "arrived" ? 2500 : 7000;   // bez pytania dużego modelu: 15 s liczenia, zawsze ta sama odpowiedź, a ARCore gubił w tym czasie pozycję
       } else return out(r);
     }
     if (this.sub === "wander") {      // bez mapy: kilka odcinków jazdy w wolne strony
       const el = now - this.phaseT;
-      if (this.legs >= 4) { this.sub = this.cfg.useMind ? "toMind" : "final"; this.phaseT = now; }
+      if (this.legs >= 4) { this.sub = this.cfg.useMind && !this.map ? "toMind" : "final"; this.phaseT = now; }
       else if (el > 3000 || ctx.blocked) { this.legs++; this.phaseT = now; this.yawStart = yaw; this.sub = "wanderTurn"; this.mindDir = ctx.freerTurn() === "turnLeft" ? -1 : 1; return out("stop"); }
       else { const a = ctx.scan ? ctx.scan.freestAngle : 0; return out(Math.abs(a) > 0.25 ? (a < 0 ? "forwardLeft" : "forwardRight") : (ctx.slowZone ? "slow" : "forward")); }
     }
     if (this.sub === "wanderTurn") {
-      if (Math.abs(yaw - this.yawStart) < 70 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      if (Math.abs(this.yawLead - this.yawStart) < 70 && now - this.phaseT < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
       this.sub = "wander"; this.phaseT = now;
       return out("stop");
     }
@@ -628,8 +631,8 @@ export class Brain {
     }
     if (this.sub === "final") {        // podjedź pod mebel / do przeszkody i zostań
       const el = now - this.phaseT;
-      if (this.mindDir && Math.abs(yaw - this.yawStart) < 35 && el < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
-      if ((ctx.scan && ctx.scan.front < 0.3) || el > 7000) return out("stop", "Schowany…", true);
+      if (this.mindDir && Math.abs(this.yawLead - this.yawStart) < 35 && el < 3000) return out(this.mindDir < 0 ? "turnLeft" : "turnRight");
+      if ((ctx.scan && ctx.scan.front < 0.3) || el > (this.finalMax || 7000)) return out("stop", "Schowany…", true);
       const a = ctx.scan ? ctx.scan.freestAngle : 0;
       return out(this.mindDir ? "slow" : Math.abs(a) > 0.25 ? (a < 0 ? "forwardLeft" : "forwardRight") : "slow");
     }
@@ -783,7 +786,18 @@ export class Brain {
     }
     return hz;
   }
+  // obrót o err° (+ = w prawo, liczone od przewidywanego kierunku): ruch | null, gdy robot już patrzy, gdzie trzeba, i stoi.
+  // Blisko celu: jeden impuls o policzonej długości i czekanie, aż robot się uspokoi – zamiast „w lewo, w prawo, w lewo”.
+  rot(err, { tol = 5 } = {}) {
+    const T = this.turn, a = Math.abs(err), now = this.now, quiet = T.settled(now), slow = a < 60, rate = T.rate(slow ? 0.22 : 0.4), wait = () => { this.hold = true; return "stop"; };
+    if (a <= tol) return quiet ? null : wait();
+    if (!quiet && (now < T.pulseEnd || Math.abs(T.u(now)) < 1e-6 || (T.u(now) > 0) === (err > 0))) return wait();   // impuls trwa, robot dojeżdża albo już przestrzelił: poczekaj na prawdziwy wynik
+    const need = (a / rate) * 1000; if (need < 0.6 * T.minPulse) return quiet ? null : wait();   // mniejszego kroku robot nie zrobi
+    if (need <= 110) this.pulse = Math.round(Math.max(T.minPulse, need));
+    return err > 0 ? (slow ? "turnRightSlow" : "turnRight") : slow ? "turnLeftSlow" : "turnLeft";
+  }
   turnToB(b, tol = 10) {
+    if (this.turn) return this.rot(-wrapDeg(b - this.yawLead), { tol: Math.min(tol, 7) });
     const e = -wrapDeg(b - this.yawLead); if (Math.abs(e) <= tol) return null;   // e > 0: cel po prawej
     const big = Math.abs(e) > 60;
     return e > 0 ? (big ? "turnRight" : "turnRightSlow") : (big ? "turnLeft" : "turnLeftSlow");
@@ -928,7 +942,7 @@ export class Brain {
     if (c.askingMind) {
       if (this.mindResult) {
         const d = this.mindResult.direction; this.mindResult = null; c.askingMind = false; c.progT = now; c.best = null;
-        const E = { left: ["turnLeft", 1300], right: ["turnRight", 1300], back: ["back", 1200], center: ["slow", 1200] }, e = E[d] || ["back", 1000];
+        const ms = this.turn ? this.turnMs(60) : 1300, E = { left: ["turnLeft", ms], right: ["turnRight", ms], back: ["back", 1200], center: ["slow", 1200] }, e = E[d] || ["back", 1000];
         c.escape = { move: e[0], until: now + e[1], label: "rada umysłu" }; return e[0];
       }
       if (now - c.mindT > MIND_TIMEOUT) { c.askingMind = false; c.escape = { move: "back", until: now + 1000, label: "cofam" }; return "back"; }
@@ -954,11 +968,11 @@ export class Brain {
     // punkt na trasie ok. 0,5 m przed robotem (pościg za punktem – płynne łuki zamiast „obróć się – jedź”)
     let tgt = this.path.length ? this.path[this.path.length - 1] : goal, acc = 0, prev = pose;
     for (const q of this.path) { const d = Math.hypot(q.x - prev.x, q.z - prev.z); if (acc + d >= 0.5) { const k = (0.5 - acc) / d; tgt = { x: prev.x + (q.x - prev.x) * k, z: prev.z + (q.z - prev.z) * k }; break; } acc += d; prev = q; }
-    const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - pose.heading);
+    const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - (this.poseLead || pose).heading);
     // przeszkoda tuż przed nami (głębia ARCore, ostrożna pamięć): zapamiętaj, krótki obrót w wolniejszą stronę, nowa trasa
     if (ctx.blocked && Math.abs(err) < 0.9) {
       if (now - c.stampT > 1500) { c.stampT = now; this.blockedN = (this.blockedN || 0) + 1; this.stampAhead(pose, Math.max(0.2, Math.min(inp.scan.front, 1))); }
-      c.planT = -1e9; c.escape = { move: ctx.freerTurn(), until: now + 600, label: "omijam" }; return "stop";
+      c.planT = -1e9; c.escape = { move: ctx.freerTurn(), until: now + (this.turn ? this.turnMs(40) : 600), label: "omijam" }; return "stop";
     }
     // sprawdzanie drogi w tle (segmentacja + głębia YOLO) co ok. 1,2 s – ogranicza prędkość
     if (cfg.pathCheck && now - c.checkT > 1200 && !this.checkReq) {
@@ -988,10 +1002,11 @@ export class Brain {
   // wynik sprawdzenia drogi przed krokiem (z aplikacji): { id, free (m), why }
   setPathCheck(r) { this.checkRes = r; }
 
+  turnMs(deg) { return Math.round((deg / this.turn.rate(0.4)) * 1000); }   // jak długo włączyć silniki, żeby obrócić się o deg°
   // kierowanie do punktu w pokoju według pozycji; zwraca ruch, błąd kąta i odległość
   steerTo(w, ctx, slowBelow = 1.0) {
     const pose = ctx.inp.pose, dx = w.x - pose.x, dz = w.z - pose.z, dist = Math.hypot(dx, dz);
-    const err = wrap(Math.atan2(dx, -dz) - pose.heading);
+    const err = wrap(Math.atan2(dx, -dz) - (this.poseLead || pose).heading);
     let move;
     if (Math.abs(err) > 1.2) move = err > 0 ? "turnRight" : "turnLeft";
     else if (Math.abs(err) > 0.45) move = err > 0 ? "turnRightSlow" : "turnLeftSlow";
@@ -1027,16 +1042,16 @@ export class Brain {
       this.seg = { phase: "turn", tgt, len: Math.min(d, 1.2), t: now, start: null, stamped: false };
     }
     const s = this.seg, tg = s.tgt;
-    const errTo = () => wrap(Math.atan2(tg.x - pose.x, -(tg.z - pose.z)) - pose.heading);
+    const errTo = () => wrap(Math.atan2(tg.x - pose.x, -(tg.z - pose.z)) - (this.poseLead || pose).heading);
     // głębia nic nie mówi (kamera za blisko mebla, zasłonięta): stoimy, nie jedziemy „na ślepo”
     if (inp.scan && inp.scan.blind) { this.detail = "nic nie widzę"; return "stop"; }
     if (s.phase === "turn") {
-      const err = errTo();
-      if (Math.abs(err) < 0.12) {
+      const err = errTo(), mv = this.turn ? this.rot(err * 57.3, { tol: 6 }) : Math.abs(err) < 0.12 ? null : err > 0 ? "turnRight" : "turnLeft";   // z modelem: dopiero gdy stoi i patrzy, gdzie trzeba (zdjęcie w obrocie sprawdzało inny kierunek)
+      if (!mv) {
         if (this.cfg.pathCheck) { s.phase = "check"; s.checkId = this.checkSeq = (this.checkSeq || 0) + 1; this.checkReq = { id: s.checkId }; this.checkRes = null; s.t = now; }
         else { s.phase = "drive"; s.start = { x: pose.x, z: pose.z }; }
       }
-      else { this.detail = `${Math.round(Math.abs(err) * 57.3)}°`; return err > 0 ? "turnRight" : "turnLeft"; }
+      else { this.detail = `${Math.round(Math.abs(err) * 57.3)}°`; return mv; }
     }
     if (s.phase === "check") {
       // stoimy i czekamy na analizę obrazu w kierunku jazdy (segmentacja + głębia): ile jest naprawdę wolnej drogi
@@ -1068,6 +1083,9 @@ export class Brain {
     }
     if (left <= 0.05 || (went > 0.25 && Math.abs(err) > 0.5)) { this.seg = { phase: "pause", t: now }; return "stop"; }
     this.detail = `${Math.max(0, left).toFixed(1).replace(".", ",")} m`;
+    if (this.turn) {   // łagodna poprawka kursu: tym mocniej, im większy błąd, zamiast skręcania na stałe
+      const v = ctx.slowZone || left < 0.3 ? 0.35 : 0.6, w = Math.max(-0.15, Math.min(0.15, err * 0.35)); this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) }; return v < 0.5 ? "slow" : "forward";
+    }
     if (Math.abs(err) > 0.25) return err > 0 ? "forwardRight" : "forwardLeft";   // tylko wyraźny zjazd z kursu
     return ctx.slowZone || left < 0.3 ? "slow" : "forward";
   }
