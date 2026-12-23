@@ -243,6 +243,7 @@
         <option value="segments">odcinkami: obrót → stop i sprawdzenie drogi → prosto</option>
         <option value="continuous">ciągła: płynne łuki, decyzja w każdej klatce, droga sprawdzana w tle</option></select></label>
       <label class="chk"><input type="checkbox" id="set-pathCheck"> przed każdym krokiem sprawdzaj drogę (segmentacja podłogi + głębia YOLO, ok. pół sekundy postoju)</label>
+      <label class="chk"><input type="checkbox" id="set-hideSeg"> chowanie bez mapy: rozpoznawaj meble segmentacją (SegFormer, wczytuje się przy pierwszym „chowaj się”)</label>
       <label>Segmentacja – rozmiar obrazu <select id="set-segSize"><option value="256">256 (szybciej)</option><option value="320">320</option><option value="384">384 (dokładniej)</option></select></label>
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
@@ -289,6 +290,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.7.5"></script>
+<script type="module" src="js/app.js?v=0.8.0"></script>
 </body>
 </html>
