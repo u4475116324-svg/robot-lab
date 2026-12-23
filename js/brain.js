@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.2";
+import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.3";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -102,11 +102,11 @@ export function matchCommand(text, names = []) { return parseCommand(text) || fu
 
 /* ------------------------- skan przeszkód z mapy głębi (tryb kamery) ------------------------- */
 
-// gray: RGBA (colormap "gray", depthViz "metric"); szarość liniowo w [min, max] metrów.
-// cfg.tiltDeg: + = kamera patrzy w górę; cfg.depthScale: poprawka skali modelu (patrz floorScale).
+// gray: RGBA (colormap "gray", depthViz "metric"); szarość liniowo w [min, max] metrów modelu.
+// cfg.tiltDeg: + = kamera patrzy w górę; cfg.depthFit: { a, b } z floorFit (1/głębia modelu = a + b/prawdziwa głębia); bez niego cfg.depthScale.
 export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
-  const hfov = 2 * Math.atan(w / 2 / (h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360))), n = cfg.rays, pts = depthPoints(gray, w, h, range, cfg, step);
-  const near = Array.from({ length: n }, () => []), rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n), minN = step > 2 ? 3 : 1;
+  const hfov = 2 * Math.atan(w / 2 / (h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360))), n = cfg.rays, sc = cfg.depthFit ? fitPoints(gray, w, h, range, cfg) : null, pts = sc ? sc.pts : depthPoints(gray, w, h, range, cfg, step);
+  const near = Array.from({ length: n }, () => []), rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n), minN = sc ? 2 : step > 2 ? 3 : 1;
   let floorPts = 0, obstPts = 0;
   for (let i = 0; i < pts.length; i += 3) {
     const X = pts[i], F = pts[i + 1], height = pts[i + 2], dist = Math.hypot(X, F), tol = Math.max(0.05, 0.07 * dist);
@@ -115,7 +115,81 @@ export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
     else if (Math.abs(height) <= tol) { floorPts++; if (dist > floorFar[bin]) floorFar[bin] = dist; }
   }
   for (let b = 0; b < n; b++) if (near[b].length >= minN) rays[b] = near[b].sort((p, q) => p - q)[minN - 1];   // pojedynczy zły piksel to nie przeszkoda
-  return { ...summarizeScan(rays, floorFar, hfov, floorPts, obstPts), pts };
+  return { ...summarizeScan(rays, floorFar, hfov, floorPts, obstPts), pts, weak: sc ? sc.weak : [] };
+}
+
+/* Model głębi z kamery 20 cm nad podłogą dobrze widzi, co jest bliżej, a co dalej, ale ściska odległości: podłoga 0,5 m przed robotem
+   wychodzi mu na 2–3 m, a ściana 4 m dalej – na 3–6 m. Zmierzone na obrazach o znanej głębi: 1/model = a + b/prawda, z a i b innymi w każdej
+   klatce. Podłoga daje oba: wysokość i pochylenie kamery mówią, jak daleko jest w każdym wierszu obrazu. */
+const med = (a) => a.sort((x, y) => x - y)[a.length >> 1];
+function depthGrid(gray, w, h, range, cfg) {   // siatka 64 wierszy: D = 1/głębia modelu, G = 1/głębia podłogi w tym wierszu
+  const [lo, hi] = range, k = (hi - lo) / 255, gh = 64, gw = Math.round((gh * w) / h), th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th), f = gh / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360);
+  const D = new Float32Array(gw * gh), G = new Float32Array(gh), S = Math.min(3, Math.max(1, Math.floor(h / gh)));
+  for (let v = 0; v < gh; v++) for (let u = 0; u < gw; u++) { let a = 0; for (let i = 0; i < S; i++) for (let j = 0; j < S; j++) a += gray[(Math.floor(((v + (i + 0.5) / S) * h) / gh) * w + Math.floor(((u + (j + 0.5) / S) * w) / gw)) * 4]; D[v * gw + u] = 1 / Math.max(0.05, lo + (a / S / S) * k); }
+  for (let v = 0; v < gh; v++) G[v] = (((v + 0.5 - gh / 2) / f) * c - s) / cfg.camHeight;
+  return { D, G, gw, gh, f, c, s, dG: c / (f * cfg.camHeight) };
+}
+// Prosta podłogi w 1/głębi: kandydaci z odcinków kolumn, wygrywa ta, na której od dołu kadru leży najwięcej pikseli. null = podłogi nie widać.
+export function floorFit(gray, w, h, range, cfg = DEFAULTS) {
+  const { D, G, gw, gh, dG } = depthGrid(gray, w, h, range, cfg), G0 = G[gh - 1]; let top = gh - 1; while (top > 0 && G[top - 1] > 0.45) top--;   // podłoga do ok. 2,2 m
+  const n = gh - top; if (n < 6) return null;
+  const ok = (a, b) => b > 0 && (b * G0) / (a + b * G0) >= 0.12 && a > -0.1 * (a + b * G0);
+  const score = (a, b, keep) => {
+    let sc = 0, cols = 0; const tol = 1.6 * dG * b + 0.004 * (a + b * G0);
+    for (let u = 0; u < gw; u++) {
+      let r = 0, miss = 0, last = gh;
+      for (let v = gh - 1; v >= top; v--) { const e = D[v * gw + u] - a - b * G[v]; if (Math.abs(e) < tol) { r++; last = v; } else { if (e < -2 * tol) sc -= 0.5; if (++miss > 2) break; } }
+      if (r >= 5) { sc += r; cols++; if (keep) for (let v = gh - 1; v >= last; v--) if (Math.abs(D[v * gw + u] - a - b * G[v]) < tol) keep.push(G[v], D[v * gw + u]); }
+    }
+    return [sc, cols];
+  };
+  let best = null;
+  for (let u = 0; u < gw; u += 2) for (const L of [5, 8, 12, 18]) for (const o of [0, 2, 4]) {
+    const v0 = gh - 1 - o, v1 = v0 - L; if (v1 < top) continue; const b = (D[v0 * gw + u] - D[v1 * gw + u]) / (G[v0] - G[v1]), a = D[v0 * gw + u] - b * G[v0]; if (!ok(a, b)) continue;
+    const [sc, cols] = score(a, b); if (cols >= gw * 0.14 && (!best || sc > best.sc)) best = { a, b, sc, cols };
+  }
+  for (let it = 0; best && it < 3; it++) {   // poprawka najmniejszymi kwadratami
+    const K = []; score(best.a, best.b, K); let x = 0, y = 0, xx = 0, xy = 0; for (let i = 0; i < K.length; i += 2) { x += K[i]; y += K[i + 1]; xx += K[i] * K[i]; xy += K[i] * K[i + 1]; }
+    const N = K.length / 2, b = (N * xy - x * y) / (N * xx - x * x), a = (y - b * x) / N; if (!ok(a, b)) break; const [sc, cols] = score(a, b); if (sc < best.sc * 0.9) break; best = { a, b, sc, cols };
+  }
+  return best && { a: best.a, b: best.b, cols: best.cols / gw };
+}
+// Punkty 3D z klatki, gdy znamy prostą podłogi. Rzecz stojąca na podłodze dostaje odległość z miejsca, w którym podłoga się urywa (geometria,
+// nie model); to, co wyżej w tej samej kolumnie i tak samo daleko, stoi razem z nią. Reszta: odwrócony wzór 1/model = a + b/prawda.
+const FAR_INV = 0.36, FREE_INV = 0.62;   // 1/2,8 m: dalej jeden wiersz obrazu to już pół metra błędu; 1/1,6 m dla rzeczy, których styku z podłogą nie widać
+function fitPoints(gray, w, h, range, cfg) {
+  const { D, G, gw, gh, f, c, s, dG } = depthGrid(gray, w, h, range, cfg), { a, b } = cfg.depthFit, b1 = b * dG, G0 = G[gh - 1], raw = (u, v) => (D[v * gw + u] - a - b * G[v]) / b1;
+  const o0 = Array.from({ length: gw }, (_, u) => med([1, 2, 3, 4, 5].map((k) => raw(u, gh - k)))), I = new Float32Array(gw * gh), kind = new Uint8Array(gw * gh);   // I: 1/głębia; kind: 1 podłoga, 2 stoi na podłodze, 3 reszta
+  for (let u = 0; u < gw; u++) {
+    const off = Math.max(-2.5, Math.min(1.5, med(o0.slice(Math.max(0, u - 5), u + 6)))), d = (v) => D[v * gw + u], row = (v) => raw(u, v) - off, slope = (v, L) => (d(v) - d(v - L)) / L / b1;   // slope: 1 = biegnie jak podłoga, 0 = pionowa ściana, <0 = coś bliżej
+    const inv = (v) => G[v] + row(v) * dG; let hit = -1;
+    for (let v = gh - 1; v > 8 && G[v] > 0.3; v--) { const e = row(v); if ((e > 1.5 * (G[v] < 0.8 ? 1.6 : 1) && slope(v, 4) < 0.45 && row(v - 1) > e - 0.3) || (G[v] > 0.45 && slope(v, 7) < 0.22 && slope(v, 3) < 0.32)) { hit = v; break; } }
+    let v0 = gh, g = 0;   // v0: pierwszy wiersz (od dołu) rzeczy stojącej w kolumnie; stoi już na dole kadru = bliżej niż widać podłogę, więc „stop”
+    if (hit >= 0) {
+      let v = hit; while (v < gh - 1 && slope(v + 1, 4) < 0.6 && row(v + 1) > 0.3) v++;   // cofnij się do wiersza, w którym podłoga przestała biec
+      const e = row(v); g = v >= gh - 1 ? Math.max(G0 > 1.6 ? 2.9 : G0 * 1.1, Math.min(G0 * 2.2, G0 + e * dG)) : Math.max(G[v] - dG, Math.min(G[v] - 0.3 * dG, (inv(v - 2) + inv(v - 3) + inv(v - 4)) / 3));   // styk: tam, gdzie prosta podłogi przecina poziom ściany (dokładniej niż jeden wiersz)
+      if (v < gh - 1 && row(v - 2) > 6) g = Math.max(g, inv(v - 2) * 0.95);   // skok: dolna krawędź wisi nad podłogą (niskie łóżko), stoi bliżej niż podłoga pod nią
+      v0 = v;
+    }
+    for (let v = gh - 1; v >= 0; v--) {
+      const i = v * gw + u;
+      if (v > v0 || (v0 === gh && G[v] > 0.3)) { I[i] = G[v]; kind[i] = 1; continue; }
+      if (v0 < gh) { const x = inv(v), j = i + gw; if (v === v0 || (kind[j] === 2 && Math.abs(D[i] - D[j]) < 2.2 * b1 && x > g * 0.45)) { I[i] = g; kind[i] = 2; continue; } }
+      I[i] = inv(v); kind[i] = 3;
+    }
+  }
+  // blat i siedzisko między nogami: ta sama rzecz co w sąsiedniej kolumnie, więc ta sama odległość
+  for (let v = 0; v < gh; v++) for (const dir of [1, -1]) { let last = 0, dd = 0, n = 0; for (let k = 0; k < gw; k++) { const i = v * gw + (dir > 0 ? k : gw - 1 - k); if (kind[i] === 2) { last = I[i]; dd = D[i]; n = 0; continue; } if (last && kind[i] >= 3 && ++n <= 16 && Math.abs(D[i] / dd - 1) < 0.05) { I[i] = Math.max(I[i], last); kind[i] = 4; dd = D[i]; } else last = 0; } }
+  // weak: rzeczy bez widocznego styku z podłogą dalej niż 1,6 m (np. blat stołu, którego nóg jeszcze nie widać) – tylko „lepiej tu nie jechać”
+  const out = new Float32Array(gw * gh * 3), weak = []; let n = 0;
+  for (let v = 0; v < gh; v++) for (let u = 0; u < gw; u++) {
+    const i = v * gw + u, z = 1 / I[i]; if (!(I[i] > (kind[i] === 1 ? 0.3 : FAR_INV) && I[i] < 12)) continue;
+    if (kind[i] === 3 && u && u < gw - 1 && Math.min(I[i - 1], I[i + 1]) * 1.1 < I[i] && I[i] * 1.1 < Math.max(I[i - 1], I[i + 1])) continue;   // rozmyta krawędź
+    const Y = (v + 0.5 - gh / 2) / f, F = z * (c + Y * s); if (F <= 0.02) continue;
+    if (kind[i] === 3 && I[i] < FREE_INV) { const h = cfg.camHeight + z * (s - Y * c); if (h > cfg.obstacleMaxH && h < 1.1) weak.push(((u + 0.5 - gw / 2) / f) * z, F); continue; }
+    out[n++] = ((u + 0.5 - gw / 2) / f) * z; out[n++] = F; out[n++] = kind[i] === 1 ? 0 : cfg.camHeight + z * (s - Y * c);
+  }
+  return { pts: out.subarray(0, n), weak };
 }
 
 // Mapa głębi -> punkty względem robota: trójki (w prawo, w przód, wysokość nad podłogą) w metrach.
@@ -134,37 +208,13 @@ export function depthPoints(gray, w, h, range, cfg = DEFAULTS, step = 4) {
   return out.subarray(0, n);
 }
 
-// Skala modelu głębi z podłogi: wysokość i pochylenie kamery mówią, jak daleko jest podłoga w dolnych wierszach obrazu.
-// Liczona kolumnami: od dołu kadru w górę, dopóki stosunek (odległość z geometrii / z modelu) jest stały – tak wygląda tylko podłoga;
-// na pionowej rzeczy stosunek od razu ucieka. Wystarczy, że podłogę widać w części kolumn. Zwraca skalę albo null.
-export function floorScale(gray, w, h, range, cfg = DEFAULTS, step = 4) {
-  const [lo, hi] = range, k = (hi - lo) / 255, th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
-  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360), cy = h / 2, G = [];
-  for (let v = h - 1 - Math.floor(step / 2); v > h * 0.45; v -= step) { const den = ((v + 0.5 - cy) / f) * c - s; if (den < 0.06) break; const g = cfg.camHeight / den; if (g > 2.4) break; G.push([v, g]); }
-  if (G.length < 5) return null;
-  const col = [];
-  for (let u = 0; u < w; u += step) {
-    let sum = 0, n = 0, last = 0, miss = 0;
-    for (let i = 0; i < G.length; i++) {
-      const m = lo + gray[(G[i][0] * w + u) * 4] * k; if (!(m > 0.05)) break; const q = Math.log(G[i][1] / m);
-      if (n < 2 || Math.abs(q - sum / n) < 0.1) { sum += q; n++; last = i; miss = 0; } else if (++miss > 1) break;
-    }
-    if (n >= 4 && G[last][1] / G[0][1] > 1.3) col.push(sum / n);
-  }
-  const need = Math.max(4, (w / step) * 0.12); if (col.length < need) return null;
-  let best = 0, mean = 0; for (const q of col) { let n = 0, t = 0; for (const p of col) if (Math.abs(p - q) < 0.08) { n++; t += p; } if (n > best) { best = n; mean = t / n; } }
-  return best >= need && best > col.length * 0.4 ? Math.exp(mean) : null;
-}
-
-// Skala pływa z tym, co widać (w logu 0,2–0,6), więc każda klatka dostaje własną; bez podłogi w kadrze – pożyczoną
-// z klatki sprzed chwili w podobnym kierunku. sure = false: skala zgadywana, taka klatka nie rysuje mapy.
-export class ScaleTracker {
-  constructor(prior = 0.45) { this.prior = prior; this.h = []; this.near = null; }
-  get median() { return this.h.length < 4 ? this.prior : [...this.h].sort((a, b) => a - b)[this.h.length >> 1]; }
+// Każda klatka dostaje własne a, b; bez podłogi w kadrze – pożyczone z klatki sprzed chwili w podobnym kierunku.
+// sure = false: zgadywane (ostatnie znane albo typowe), taka klatka nie rysuje mapy.
+export class FitTracker {
+  constructor(prior = { a: 0.15, b: 0.16 }) { this.prior = prior; this.near = null; }
   next(x, yaw, t) {
-    if (x && x > 0.1 && x < 2) { this.h.push(x); if (this.h.length > 25) this.h.shift(); this.near = { x, yaw, t }; return { scale: x, sure: true }; }
-    const n = this.near; if (n && t - n.t < 2000 && Math.abs(yaw - n.yaw) < 15) return { scale: n.x, sure: true };
-    return { scale: this.median, sure: false };
+    if (x) { this.near = { a: x.a, b: x.b, yaw, t }; return { fit: x, sure: true }; }
+    const n = this.near; return n && t - n.t < 1500 && Math.abs(yaw - n.yaw) < 12 ? { fit: n, sure: true } : { fit: n || this.prior, sure: false };
   }
 }
 
@@ -229,11 +279,12 @@ export const TRICKS = {
 // rozglądanie: obrót o 30° (wolno), potem postój 1,2 s – detekcja dostaje kilka ostrych klatek z bezruchu
 // Odległość do człowieka z ramki i pochylenia kamery: stopy na podłodze, a gdy ucięte dołem kadru – czubek głowy (~1,7 m).
 export function personDist(d, cfg) {
+  if (d.gd) return Math.max(0.3, Math.min(6, d.gd));   // policzone dokładnie z widoku ARCore
   const t = Math.tan(((cfg.vfovDeg || 65) * Math.PI) / 360), tilt = ((cfg.tiltDeg || 0) * Math.PI) / 180, elev = (y) => tilt - Math.atan((2 * y - 1) * t);   // y: 0 góra … 1 dół kadru
   if (d.bot != null && d.bot < 0.96) { const e = -elev(d.bot); if (e > 0.035) return Math.max(0.5, Math.min(4, cfg.camHeight / Math.tan(e))); }
-  const top = d.bot != null ? d.bot - d.h : 1 - d.h;
-  if (top > 0.02) { const e = elev(top); if (e > 0.17) return Math.max(0.5, Math.min(4, (1.7 - cfg.camHeight) / Math.tan(e))); }
-  return top <= 0.02 ? 0.9 : 1.5;
+  const top = d.bot != null ? d.bot - d.h : 1 - d.h, eb = -elev(1), cut = d.bot != null && eb > 0.035 ? Math.max(0.35, cfg.camHeight / Math.tan(eb)) : 9;   // stopy pod dolną krawędzią: bliżej niż podłoga na dole kadru
+  if (top > 0.02) { const e = elev(top); if (e > 0.17) return Math.max(0.35, Math.min(4, cut, (1.7 - cfg.camHeight) / Math.tan(e))); }
+  return Math.min(cut, top <= 0.02 ? 0.9 : 1.5);
 }
 const wrapDeg = (a) => { a = ((a + 180) % 360 + 360) % 360 - 180; return a; };
 const SEEN_MS = 1200, SEARCH_STEP = 38, SEARCH_PAUSE = 1200, MIND_TIMEOUT = 45000;
@@ -311,7 +362,8 @@ export class Brain {
     const yawLead = (inp.yaw || 0) + (this.cfg.turnLead || 0) * (this.yawRate || 0); this.yawLead = yawLead;
     const cfg = this.cfg, scan = inp.scan, yaw = inp.yaw || 0; this.lastYaw = yaw;
     const front = scan ? scan.front : Infinity;
-    const ctx = { now, inp, scan, yaw, blocked: front < cfg.stopDist, slowZone: front < cfg.slowDist, out,
+    const ctx = { now, inp, scan, yaw, blocked: front < cfg.stopDist, slowZone: front < cfg.slowDist || !!(scan && scan.unsure), out,   // unsure: nic nie mierzy odległości – jedź powoli
+     
       freerTurn: () => (scan && scan.rightFree > scan.leftFree ? "turnRight" : "turnLeft") };
 
     // cel: ten sam obiekt (numer ze śledzenia), jeśli jest; inaczej największy z właściwej klasy
@@ -353,7 +405,7 @@ export class Brain {
         // „blisko” z obrazu: ramka wysoka ORAZ jej dół (stopy, łapy) sięga dolnej krawędzi kadru.
         // Sama wysokość ramki myliła: z dołu, z kamerą lekko w górę, stojący człowiek wypełnia kadr już z ok. 1,5 m.
         // gdy widać stopy, liczy się odległość w metrach, a nie wielkość ramki (robot stawał za daleko)
-        const isNear = (v, k = 1) => this.state !== "chase" && v.bot != null && v.bot < 0.955 && v.h > 0.35 ? personDist(v, cfg) <= cfg.personNearDist / k : v.h >= near * k && (v.bot == null || v.bot >= (this.state === "chase" ? 0.9 : 0.94) - (1 - k) * 0.3);
+        const isNear = (v, k = 1) => this.state !== "chase" && v.bot != null && v.h > 0.35 && (v.bot < 0.955 || personDist(v, cfg) <= cfg.personNearDist / k) ? personDist(v, cfg) <= cfg.personNearDist / k : v.h >= near * k && (v.bot == null || v.bot >= (this.state === "chase" ? 0.9 : 0.94) - (1 - k) * 0.3);
         // pierwsze trafienie detekcji podczas szukania: od razu stop i przyjrzyj się (do 1,5 s), zamiast obracać się dalej
         if (!visible && cand && !(this.ignoreUntil > now)) {
           if (!this.holdT) this.holdT = now;
@@ -364,7 +416,7 @@ export class Brain {
           // znamy położenie celu w pokoju: kierujemy się według pozycji ARCore (co klatkę), nie tylko według ramki
           this.sub = "approach";
           const r = this.steerTo(visible.w, ctx, 1.0);
-          if (r.dist <= nearDist || (visible.dist == null && isNear(visible))) return out("stop", done, true);
+          if (r.dist <= nearDist || isNear(visible)) return out("stop", done, true);   // z obrazu też: ARCore przy podłodze potrafi podać 13 m do kogoś, kto stoi tuż obok
           if (ctx.blocked && Math.abs(r.err) < 0.5) return r.dist < nearDist * 1.6 ? out("stop", done, true) : out(ctx.freerTurn());
           return out(r.move);
         }
@@ -717,13 +769,14 @@ export class Brain {
     if (inp.depthFresh && inp.depth && !(inp.depth.rate > 60)) {
       const D = inp.depth, h = hz.hist.reduce((a, q) => (Math.abs(q.t - D.t) < Math.abs(a.t - D.t) ? q : a), hz.hist[0]);
       if (D.sure !== false && hz.depthN > 6 && hz.moved > 0.12) {   // w drodze: popraw przejechaną odległość wg mapy i naucz się prawdziwej prędkości
-        const sh = hz.map.align(D.pts, h.x, h.z, D.yaw);
+        let sh = hz.map.align(D.pts, h.x, h.z, D.yaw); const pr = hz.shPrev; hz.shPrev = sh;
+        if (sh) sh = pr && pr * sh > 0 && Math.abs(sh) > 0.07 ? Math.sign(sh) * Math.min(Math.abs(sh), Math.abs(pr)) : null;   // przesunięcie musi się powtórzyć w dwóch pomiarach
         if (sh != null) {
           const a = (D.yaw * Math.PI) / 180, k = 0.6 * sh; hz.odo.x -= Math.sin(a) * k; hz.odo.z -= Math.cos(a) * k; for (const q of hz.hist) { q.x -= Math.sin(a) * k; q.z -= Math.cos(a) * k; }
-          hz.speedK = Math.max(0.5, Math.min(1.8, hz.speedK * (1 + 0.5 * Math.max(-0.5, Math.min(0.5, sh / Math.max(0.25, hz.moved)))))); hz.moved = 0; hz.aligned++;
+          hz.speedK = Math.max(0.65, Math.min(1.7, hz.speedK * (1 + 0.3 * Math.max(-0.5, Math.min(0.5, sh / Math.max(0.25, hz.moved)))))); hz.moved = 0; hz.aligned++;
         }
       }
-      const o = { seeker: hz.seekerDet ? hz.seeker : null, people: D.people || [] }; hz.depthN++; hz.lastDepth = D;
+      const o = { seeker: hz.seekerDet ? hz.seeker : null, people: D.people || [], weak: D.weak || [] }; hz.depthN++; hz.lastDepth = D;
       if (D.sure !== false) { hz.map.integrate(D.pts, h.x, h.z, D.yaw, cfg.hfovDeg || 51, o); hz.sureN++; } else if ((this.sub === "scout" || this.sub === "pause") && hz.later.length < 40) hz.later.push([D, h, o]);
       // pod krzesła i stoły nie wjeżdżam: liczy się też to, co wisi nad podłogą (blat, siedzisko) – chyba że już pod czymś stoję
       hz.front = corridorFront(D.pts, cfg.robotW / 2 + 0.02, !cfg.under && !hz.map.isUnder(hz.odo.x, hz.odo.z) ? 1.0 : cfg.robotH + 0.03);

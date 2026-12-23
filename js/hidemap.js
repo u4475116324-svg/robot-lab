@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.8.2";
+import { MinHeap } from "./map.js?v=0.8.3";
 
 const DEG = Math.PI / 180;
 
@@ -15,6 +15,7 @@ export class HideMap {
     this.lo = new Float32Array(N).fill(9);
     this.seen = new Uint8Array(N);      // w ilu klatkach coś tu było (pojedyncza klatka to za mało, żeby uznać to za zasłonę)
     this.over = new Uint8Array(N);      // coś nad głową robota (blat, siedzisko krzesła), pod spodem da się przejechać
+    this.maybe = new Uint8Array(N);     // chyba coś tu wisi (blat widziany z daleka, bez nóg): przejazd tylko w ostateczności, ale to nie zasłona
     this.solid = new Uint8Array(N);     // tuż za widzianą powierzchnią: pewnie środek mebla / ściany, dopóki nie zobaczę inaczej
     this.exposed = new Uint8Array(N);   // tu już sprawdzałem – widać mnie
     this.labels = [];                   // nazwy mebli z detekcji: { x, z, pl }
@@ -23,7 +24,7 @@ export class HideMap {
   cell(x, z) { const i = Math.floor((x - this.origin) / this.res), j = Math.floor((z - this.origin) / this.res); return i < 0 || j < 0 || i >= this.n || j >= this.n ? -1 : j * this.n + i; }
 
   /* pts: Float32Array trójek (w prawo, w przód, wysokość nad podłogą) względem robota; (rx, rz) robot, yaw° w lewo, hfov° */
-  integrate(pts, rx, rz, yaw, hfov, { seeker = null, people = [] } = {}) {   // people: [{ az, half }] – kierunki ludzi i kota w kadrze (°): nie wpisujemy ich na mapę jako mebli
+  integrate(pts, rx, rz, yaw, hfov, { seeker = null, people = [], weak = [] } = {}) {   // people: [{ az, half }] – kierunki ludzi i kota w kadrze (°): nie wpisujemy ich na mapę jako mebli
     const y = yaw * DEG, fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y);
     const B = 48, half = (hfov / 2) * DEG, low = Array.from({ length: B }, () => []), floor = new Float32Array(B);
     const acc = new Map();
@@ -40,12 +41,17 @@ export class HideMap {
       if (h < this.pass) a.low++; else a.over++;
       if (h > a.hi) a.hi = h; if (h < a.lo) a.lo = h;
     }
+    const wk = new Map(); for (let k = 0; k < weak.length; k += 2) { const X = weak[k], F = weak[k + 1]; if (people.length) { const az = Math.atan2(X, F) / DEG; if (people.some((p) => Math.abs(az - p.az) < p.half + 4)) continue; } const c = this.cell(rx + fx * F + sx * X, rz + fz * F + sz * X); if (c >= 0) wk.set(c, (wk.get(c) || 0) + 1); }
+    for (const [c, q] of wk) if (q >= 2 && this.maybe[c] < 200) this.maybe[c] += 10;
     // wolna podłoga wzdłuż promieni – do pierwszej przeszkody albo najdalszej widzianej podłogi
+    const free = new Set();
     for (let b = 0; b < B; b++) {
       const L = low[b].sort((p, q) => p - q), hit = L.length >= 3 ? L[2] : Infinity;
       const end = Math.min(hit - 0.1, Math.max(floor[b], Number.isFinite(hit) ? hit - 0.1 : 0)), a = ((b + 0.5) / B * 2 - 1) * half;
       const dx = fx * Math.cos(a) + sx * Math.sin(a), dz = fz * Math.cos(a) + sz * Math.sin(a);
-      for (let s = 0.1; s < end; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c >= 0 && this.occ[c] > -60) this.occ[c] -= 8; }
+      for (let s = 0.1; s < end; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c < 0 || free.has(c)) continue; free.add(c); const a = acc.get(c); if (a && a.low >= 2) continue;   // cienka noga: promień tuż obok niej nie może jej wymazać
+        if (this.occ[c] > -60) this.occ[c] -= 8;
+        if (this.occ[c] < -20 && this.seen[c] && this.lo[c] < this.pass) { this.seen[c] = 0; this.hi[c] = 0; this.lo[c] = 9; this.over[c] = 0; } }   // widać tu podłogę, więc nic tu nie stoi (ściana zmierzona wcześniej z daleka, za blisko)
       if (Number.isFinite(hit)) for (let s = hit + 0.05; s < hit + 0.45; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c >= 0) this.solid[c] = 1; }
     }
     for (const [c, a] of acc) {
@@ -60,7 +66,7 @@ export class HideMap {
   align(pts, rx, rz, yaw, { max = 0.3 } = {}) {
     const y = yaw * DEG, fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), cells = new Map();
     for (let k = 0; k < pts.length; k += 3) {   // rzut z góry: jeden punkt na komórkę 5 cm, tylko rzeczy ponad podłogą
-      const X = pts[k], F = pts[k + 1], h = pts[k + 2], d = Math.hypot(X, F); if (d < 0.3 || d > 3 || h < 0.12 || h > 1.6) continue;
+      const X = pts[k], F = pts[k + 1], h = pts[k + 2], d = Math.hypot(X, F); if (d < 0.3 || d > 1.9 || h < 0.08 || h > 1.6) continue;   // dalej pomiar z kamery przy podłodze jest za mało dokładny
       const wx = rx + fx * F + sx * X, wz = rz + fz * F + sz * X, id = Math.round(wx * 20) * 4096 + Math.round(wz * 20), c = cells.get(id); if (c) c[2]++; else cells.set(id, [wx, wz, 1]);
     }
     const P = [...cells.values()].filter((c) => c[2] >= 2); if (P.length < 25) return null;
@@ -80,7 +86,7 @@ export class HideMap {
     const dx = S.x - x, dz = S.z - z, L = Math.hypot(dx, dz), n = this.n;
     for (let s = 0.12; s < L - 0.6; s += this.res) {   // 0,6 m przy szukającym pomijamy: to on sam
       const t = s / L, h = this.robotH + (eye - this.robotH) * t, c = this.cell(x + dx * t, z + dz * t); if (c < 0) continue;
-      for (const k of [c, c + 1, c - 1, c + n, c - n]) if (this.hi[k] >= h - 0.02 && this.lo[k] <= h + 0.08 && this.seen[k] >= 2) return { x: x + dx * t, z: z + dz * t, hi: this.hi[k] };
+      for (const k of [c, c + 1, c - 1, c + n, c - n]) if (this.seen[k] >= 2 && this.hi[k] >= h - 0.02 && this.lo[k] <= h + 0.08 && (this.occ[k] > -30 || (this.over[k] >= 30 && this.lo[k] >= this.pass))) return { x: x + dx * t, z: z + dz * t, hi: this.hi[k] };
     }
     return null;
   }
@@ -107,7 +113,7 @@ export class HideMap {
     const K = 6, dist = new Float32Array(W * W).fill(K), soft = new Uint8Array(W * W), g2 = (i, j) => (j + j0) * n + i + i0;
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
       const c = g2(i, j), v = this.occ[c], hang = this.over[c] > 10, tall = hang && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // tall: ściana / szafa widziana tylko wyżej
-      if (!goUnder && hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < W && y < W) soft[y * W + x] = 1; }
+      if (!goUnder && ((hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) || this.maybe[c] > 15)) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < W && y < W) soft[y * W + x] = 1; }
       if (!(v > 35 || tall)) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }

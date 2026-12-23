@@ -1,6 +1,7 @@
 // Symulator mieszkania 3D do testów: prostopadłościany, kamera robota (wysokość, pochylenie, pole widzenia jak w telefonie),
-// głębia jako obraz szarości z błędną skalą, szumem i kwantyzacją – dokładnie to, co dostaje robot. yaw° w lewo, 0 = patrzy w -z.
-import { Brain, CLS, floorScan, floorScale, ScaleTracker } from "../js/brain.js";
+// głębia jako obraz szarości z błędną skalą, szumem i kwantyzacją. real: zniekształcenie zmierzone na prawdziwym modelu i obrazach o znanej
+// głębi: 1/model = a + b/prawda, a i b inne w każdym widoku (bliska podłoga „2–3 m”, daleka ściana „3–6 m”). yaw° w lewo, 0 = patrzy w -z.
+import { Brain, CLS, floorScan, floorFit, FitTracker } from "../js/brain.js";
 import { StallGuard } from "../js/stall.js";
 const D2R = Math.PI / 180, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
 export const box = (x0, x1, z0, z1, y0, y1, name = "") => ({ x0, x1, z0, z1, y0, y1, name });
@@ -23,20 +24,20 @@ function hit(ox, oy, oz, dx, dy, dz, boxes) {
   return best;
 }
 export class World {
-  constructor({ boxes, seeker, start = { x: 0, z: 0, yaw: 0 }, scale = 0.55, noise = 0.03, speedK = 1, turnK = 1, seed = 1, robotH = 0.2, robotR = 0.1, camH = 0.19, tilt = 20.8, tiltErr = 0, real = false }) {
+  constructor({ boxes, seeker, start = { x: 0, z: 0, yaw: 0 }, scale = 0.55, noise = 0.03, speedK = 1, turnK = 1, seed = 1, robotH = 0.28, robotR = 0.1, camH = 0.25, tilt = 5, tiltErr = 0, real = false }) {
     Object.assign(this, { boxes, seeker, r: { ...start }, scale, noise, speedK, turnK, robotH, robotR, camH, tilt, tiltErr }); this.s = seed; this.real = real; this.wv = 0; this.phase = seed * 1.7; this.W = 72; this.H = 96; this.bumps = 0; this.path = [];
   }
   rnd() { this.s = (this.s * 1103515245 + 12345) & 0x7fffffff; return this.s / 0x7fffffff; }
   person() { const s = this.seeker; return box(s.x - 0.22, s.x + 0.22, s.z - 0.15, s.z + 0.15, 0, 1.75, "człowiek"); }
   frame() {   // obraz głębi (RGBA, jak z modelu) + zakres
-    const { W, H, r } = this, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 0.8 || this.rnd() < 0.5))), this.person()], d = new Float32Array(W * H);
-    const scale = real ? 0.4 * Math.exp(0.35 * Math.sin(2 * y + this.phase) + 0.2 * (this.rnd() - 0.5)) : this.scale; this.lastScale = scale;
-    const fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), n1 = this.rnd() * 6, n2 = this.rnd() * 6, g = 1 + (this.rnd() - 0.5) * this.noise;
+    const { W, H, r } = this, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 1.3 || this.rnd() < 0.25))), this.person()], d = new Float32Array(W * H);
+    const scale = real ? 1 : this.scale, fb = 0.15 * Math.exp(0.4 * Math.sin(2 * y + this.phase) + 0.2 * (this.rnd() - 0.5)), fa = fb * Math.exp(0.9 * Math.sin(1.3 * y + 2.1 * this.phase) + 0.2 * (this.rnd() - 0.5)), noise = real ? this.noise * 0.4 : this.noise; this.lastScale = scale; this.lastFit = real ? { a: fa, b: fb } : { a: 0, b: scale };
+    const fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), n1 = this.rnd() * 6, n2 = this.rnd() * 6, g = 1 + (this.rnd() - 0.5) * noise;
     for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
       const X = (u + 0.5 - W / 2) / f, Y = (v + 0.5 - H / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th);
       const dx = fx * F + sx * X, dz = fz * F + sz * X; let t = hit(r.x, this.camH, r.z, dx, U, dz, all);
       if (U < 0) t = Math.min(t, -this.camH / U); if (U > 0) t = Math.min(t, (2.5 - this.camH) / U);
-      d[v * W + u] = Math.min(9, t) / scale * g * (1 + this.noise * (Math.sin(u / 9 + n1) * Math.cos(v / 11 + n2)) + (this.rnd() - 0.5) * this.noise);
+      d[v * W + u] = (real ? 1 / (fa + fb / Math.min(9, t)) : Math.min(9, t) / scale) * g * (1 + noise * (Math.sin(u / 9 + n1) * Math.cos(v / 11 + n2)) + (this.rnd() - 0.5) * noise);
     }
     // sieć rozmywa krawędzie: średnia 3×1
     const e = new Float32Array(W * H); for (let i = 0; i < W * H; i++) { const u = i % W; e[i] = u && u < W - 1 ? (d[i - 1] + 2 * d[i] + d[i + 1]) / 4 : d[i]; }
@@ -73,33 +74,33 @@ export class World {
     const l = this.path[this.path.length - 1]; if (!l || Math.hypot(l[0] - this.r.x, l[1] - this.r.z) > 0.1) this.path.push([+this.r.x.toFixed(2), +this.r.z.toFixed(2)]);
   }
   // prawda: jaka część robota jest niewidoczna z oczu szukającego (9 punktów)
-  hiddenTruth(eye = 1.6) { const s = this.seeker; let n = 0, c = 0; for (const h of [0.03, 0.11, 0.2]) for (const o of [-0.08, 0, 0.08]) { const L = Math.hypot(s.x - this.r.x, s.z - this.r.z) || 1, x = this.r.x - (s.z - this.r.z) / L * o, z = this.r.z + (s.x - this.r.x) / L * o; n++; if (hit(s.x, eye, s.z, x - s.x, h - eye, z - s.z, this.boxes) < 0.995) c++; } return c / n; }
+  hiddenTruth(eye = 1.6) { const s = this.seeker; let n = 0, c = 0; for (const h of [0.03, 0.5 * this.robotH, 0.95 * this.robotH]) for (const o of [-0.08, 0, 0.08]) { const L = Math.hypot(s.x - this.r.x, s.z - this.r.z) || 1, x = this.r.x - (s.z - this.r.z) / L * o, z = this.r.z + (s.x - this.r.x) / L * o; n++; if (hit(s.x, eye, s.z, x - s.x, h - eye, z - s.z, this.boxes) < 0.995) c++; } return c / n; }
   under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
 }
 // przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
-export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, useScale = true, stall = true, floorSeen = 1, scaleNoise = 0 } = {}) {
-  const c = { useMind: false, hfovDeg: 51.1, camHeight: 0.19, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: 0.2, obstacleMaxH: 0.23, driveScale: 0.5, depthScale: 0.6, ...cfg }, b = new Brain(c);
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1 } = {}) {
+  const c = { useMind: false, hfovDeg: 51.1, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
-  const says = [], evs = [], q = [], scales = [], tracker = new ScaleTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
+  const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
   const guard = new StallGuard(); let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
   says.push(b.command(cmd, 0, W.r.yaw));
   const st0 = b.state;
   for (let i = 0; i < maxS * 20 && b.state === st0; i++) {
     t += 50; let dF = false, zF = false; const rate = Math.abs(W.r.yaw - lastYaw) / 0.05; lastYaw = W.r.yaw;
     if (i % 3 === 0) q.push({ at: t + 200, k: "d", v: W.dets() });
-    if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), scale: W.lastScale, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });
+    if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), fit: W.lastFit, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });
     for (let j = 0; j < q.length; ) { if (q[j].at > t) { j++; continue; } const e = q.splice(j, 1)[0];
       if (e.k === "d") { dets = e.v; dF = true; } else {
-        const fs = useScale && W.rnd() < floorSeen ? floorScale(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1) : null, z = useScale ? tracker.next(fs && fs * Math.exp((W.rnd() - 0.5) * 2 * scaleNoise), e.yaw, e.t) : { scale: b.cfg.depthScale, sure: true };
-        b.setConfig({ depthScale: z.scale }); if (z.sure && useScale) { scales.push(Math.log(z.scale / e.scale)); }
-        const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people, sure: z.sure }; zF = true; } }
+        const z = tracker.next(W.rnd() < floorSeen ? floorFit(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg) : null, e.yaw, e.t);
+        b.setConfig({ depthFit: z.fit }); if (z.sure) scales.push([z.fit.b / e.fit.b, z.fit.a / Math.max(0.01, e.fit.a)]);
+        const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, weak: scan.weak, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people, sure: z.sure }; zF = true; } }
     let stalled = null; if (stall) { if (i % 3 === 0) guard.frame(W.image(), 48, 64, t, W.r.yaw); stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
     const r = b.update({ dets, detsFresh: dF, stalled, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
     if (r.say) says.push(r.say); for (const e of b.drainEvents()) evs.push({ t, ...e });
     const m = r.motors || { l: MV[r.move][0], r: MV[r.move][1] }; if (onStep) onStep(b, r, t, W); const p0 = [W.r.x, W.r.z, W.r.yaw]; W.step(m, 0.05); last = { l: m.l / 2, r: m.r / 2 };
     still = Math.hypot(W.r.x - p0[0], W.r.z - p0[1]) + Math.abs(W.r.yaw - p0[2]) * 0.01 < 1e-4 && (last.l || last.r) ? still + 50 : 0;
   }
-  return { b, says, evs, t: t / 1000, scale: tracker.median, scaleErr: scales, falseStall, realStall };
+  return { b, says, evs, t: t / 1000, fitErr: scales, falseStall, realStall };
 }
 export const SCENES = {
   "kanapa w pokoju": { boxes: [...room(-2, 2.2, -2, 3.4), box(-1.3, 0.5, 1.4, 2.2, 0, 0.8, "kanapa")], seeker: { x: 0, z: -1.4 } },

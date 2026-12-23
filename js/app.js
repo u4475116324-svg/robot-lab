@@ -1,19 +1,19 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorScale, ScaleTracker, scanFromPoints } from "./brain.js?v=0.8.2";
-import { GridMap } from "./map.js?v=0.8.2";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.2";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.2";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.2";
-import { StallGuard } from "./stall.js?v=0.8.2";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.2";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.3";
+import { GridMap } from "./map.js?v=0.8.3";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.3";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.3";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.3";
+import { StallGuard } from "./stall.js?v=0.8.3";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.3";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.2";
+const VERSION = "0.8.3";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -31,20 +31,22 @@ window.addEventListener("unhandledrejection", (e) => showErr((e.reason && (e.rea
 /* ---------- ustawienia ---------- */
 const SETTINGS_KEY = "robot-settings-v1";
 const settings = Object.assign({
-  camHeightCm: 19, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
+  camHeightCm: 25, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 20, robotWidthCm: 20, stallGuard: true, goUnder: false, logDepth: false,
+  arDepthModel: true, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 20, stallGuard: true, goUnder: false, logDepth: false,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 // 0.5.7: model głębi psuł mapę (skala względem ARCore skakała 0,3–0,6) – jednorazowo wyłączony; można włączyć w ustawieniach
-if (!settings.mig057) { settings.arDepthModel = false; settings.mig057 = true; saveSettings(); }
+if (!settings.mig083) { settings.arDepthModel = true; settings.mig083 = true; saveSettings(); }   // 0.8.3: odległości z modelu są już poprawne, a ARCore przy podłodze często nic nie widzi
 // 0.6.8: mowa robota (zdania i polecenia ruchu) domyślnie wyłączona – tylko do testów; kocie dźwięki zostają
 if (!settings.mig068) { settings.voice = false; settings.cues = false; settings.mig068 = true; saveSettings(); }
 // 0.8.1: robot z telefonem ma ok. 20 cm, przednia kamera jest tuż pod czubkiem (wcześniej zakładałem 25 i 15 cm)
 if (!settings.mig081) { if (settings.robotHeightCm === 25) settings.robotHeightCm = 20; if (settings.camHeightCm === 15) settings.camHeightCm = 19; settings.mig081 = true; saveSettings(); }
+// 0.8.3: nowy uchwyt (5°) – z modelu 3D kamera wychodzi ok. 25 cm nad podłogą, a czubek telefonu ok. 27; od wysokości kamery zależą wszystkie odległości
+if (!settings.mig083h) { if (settings.camHeightCm === 19) settings.camHeightCm = 25; if (settings.robotHeightCm === 20) settings.robotHeightCm = 27; settings.mig083h = true; saveSettings(); }
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
@@ -65,22 +67,20 @@ function bindSettings() {
     };
   }
 }
-// Model głębi myli skalę (u nas widzi wszystko ok. 2× dalej) – poprawkę liczymy z podłogi, której odległość znamy z wysokości kamery.
-// W logu skala skakała 0,2–0,6 zależnie od widoku, więc każda klatka dostaje własną (ScaleTracker).
-const SCALE_KEY = "robot-depth-scale", scales = new ScaleTracker(Number(localStorage.getItem(SCALE_KEY)) || 0.45);
-let camScale = scales.prior, floorSeen = 0, floorAll = 0, scaleLogged = 0, depthLogAt = 0, depthLogN = 0;
-function frameScale(d, yaw, t) {
-  const x = floorScale(d.depth, d.width, d.height, d.depth_range, brain.cfg), z = scales.next(x, yaw, t);
-  camScale = z.scale; floorAll++; if (x) floorSeen++;
-  if (floorAll % 40 === 0) { log("floor", { seen: floorSeen, of: floorAll, median: +scales.median.toFixed(3), tilt: sensors.tiltDeg && +sensors.tiltDeg.toFixed(1) }); }
-  if (Math.abs(scales.median / (scaleLogged || 1e9) - 1) > 0.1 && scales.h.length > 5) { scaleLogged = scales.median; localStorage.setItem(SCALE_KEY, scaleLogged.toFixed(3)); }
+// Model głębi z kamery przy podłodze ściska odległości (bliska podłoga „2 m”, ściana 4 m dalej „3 m”) – każda klatka dostaje własną
+// poprawkę z podłogi, której odległość znamy z wysokości i pochylenia kamery (floorFit). Bez podłogi w kadrze: poprawka sprzed chwili.
+const FIT_KEY = "robot-depth-fit", fits = new FitTracker(); try { const f = JSON.parse(localStorage.getItem(FIT_KEY)); if (f && f.b > 0) fits.prior = f; } catch {}
+let floorSeen = 0, floorAll = 0, depthLogAt = 0, depthLogN = 0;
+function frameFit(d, yaw, t) {
+  const x = floorFit(d.depth, d.width, d.height, d.depth_range, brain.cfg), z = fits.next(x, yaw, t); floorAll++; if (x) floorSeen++;
+  if (floorAll % 40 === 0) { log("floor", { seen: floorSeen, of: floorAll, a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), tilt: sensors.tiltDeg && +sensors.tiltDeg.toFixed(1) }); if (x) localStorage.setItem(FIT_KEY, JSON.stringify({ a: x.a, b: x.b })); }
   return { ...z, floor: !!x };
 }
 // opcja: małe mapy głębi (36×48, bez zdjęć) w logu – do strojenia na prawdziwym mieszkaniu
 function logDepthFrame(d, z, yaw) {
   const now = performance.now(); if (!settings.logDepth || now - depthLogAt < 700 || depthLogN > 350 || !/hide|find|come|chase/.test(brain.state)) return;
   depthLogAt = now; depthLogN++; let b = ""; for (let y = 0; y < 48; y++) for (let x = 0; x < 36; x++) b += String.fromCharCode(d.depth[(Math.floor((y + 0.5) * d.height / 48) * d.width + Math.floor((x + 0.5) * d.width / 36)) * 4]);
-  log("depth", { w: 36, h: 48, range: d.depth_range.map((v) => +v.toFixed(3)), scale: +z.scale.toFixed(3), sure: z.sure, yaw: +yaw.toFixed(1), tilt: +brain.cfg.tiltDeg.toFixed(1), z: btoa(b) });
+  log("depth", { w: 36, h: 48, range: d.depth_range.map((v) => +v.toFixed(3)), a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), sure: z.sure, yaw: +yaw.toFixed(1), tilt: +brain.cfg.tiltDeg.toFixed(1), z: btoa(b) });
 }
 function brainConfig() {
   return {
@@ -89,13 +89,13 @@ function brainConfig() {
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
-    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, under: !!settings.goUnder, depthScale: camScale,
+    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, under: !!settings.goUnder,
     obstacleMaxH: settings.robotHeightCm / 100 + 0.03,   // co wisi wyżej (blat, siedzisko krzesła), pod tym robot przejedzie
     // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
     hfovDeg: (2 * Math.atan(Math.tan(((settings.vfovDeg || 65) * Math.PI) / 360) * 0.75) * 180) / Math.PI,
   };
 }
-const brain = new Brain(brainConfig()), SPEED_KEY = "robot-speed-k";
+const brain = new Brain(brainConfig()), SPEED_KEY = "robot-speed-k2";   // k2: stara była uczona na ściśniętych odległościach (wychodziło 0,5)
 brain.speedK = Number(localStorage.getItem(SPEED_KEY)) || 1;   // nauczona poprawka prędkości jazdy
 function applyBrainConfig() { brain.setConfig(brainConfig()); }
 
@@ -451,7 +451,7 @@ function decide(now) {
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null, d.bot != null ? +d.bot.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
-    ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
+    ...(arRunning && arFront ? { mfront: +arFront.front.toFixed(2), msure: arFront.sure, unsure: !!(lastScan && lastScan.unsure) } : {}),
     ...(brain.hz && lastDepthFrame ? { sure: lastDepthFrame.sure } : {}), ...(brain.hz ? { hz: [+brain.hz.odo.x.toFixed(2), +brain.hz.odo.z.toFixed(2), brain.hz.depthN] } : {}),
     ...(stall.shift && !arRunning ? { shift: +stall.shift.v.toFixed(2) } : {}),
     fresh: detsFresh, bearing: brain.target && brain.target.bearing != null ? Math.round(brain.target.bearing) : null, motors: res.motors || null,
@@ -500,12 +500,12 @@ async function startCameraMode() {
         if (cycle % 2 === 0 || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-            applyBrainConfig(); const z = frameScale(d, yawAtGrab, tAtGrab); brain.cfg.depthScale = z.scale; logDepthFrame(d, z, yawAtGrab);
+            applyBrainConfig(); const z = frameFit(d, yawAtGrab, tAtGrab); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
             const sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg), raw = sc.front;
             if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
             prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
             const half = brain.cfg.hfovDeg / 2, people = r.boxes.filter((b) => b.cls === CLS.person || b.cls === CLS.cat).map((b) => ({ az: ((b.x1 + b.x2) / srcW - 1) * half, half: ((b.x2 - b.x1) / srcW) * half }));
-            lastDepthFrame = { pts: sc.pts, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people, sure: z.sure }; depthSeq++;
+            lastDepthFrame = { pts: sc.pts, weak: sc.weak, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people, sure: z.sure }; depthSeq++;
           }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
@@ -518,7 +518,7 @@ async function startCameraMode() {
 }
 
 /* ---------- tryb z mapą: ARCore ---------- */
-let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
+let arDepth = null, grabN = 0, depthModelN = 0, arFront = null, arFits = new FitTracker();   // arFront: odległość z modelu głębi { front, scan, t, x, z, h, sure }
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
 let depthSeq = 0, decidedDepthSeq = -1, lastDepthFrame = null, prevRawFront = 0, detSeq = 0, decidedSeq = -1, lastLoggedMove = "", playMode = false, lastOccDecay = 0, yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
@@ -539,7 +539,7 @@ async function startArMode(hand = false, play = false) {
     }
     brain.cfg.pathCheck = wantCheck && !!(segModel || arDepth);
   } catch (e) { $("#status").textContent = "Błąd: " + (e.message || e); setButtons(false); return; }
-  grabN = 0; modelScale = 1; depthModelN = 0; frameErrs = new Set();
+  grabN = 0; arFront = null; arFits = new FitTracker(fits.prior); depthModelN = 0; frameErrs = new Set();
   map = playMode ? null : loadMap();
   const loaded = !!map;
   if (!map) map = new GridMap();
@@ -593,22 +593,22 @@ function drawCheck(sg, r) {
   for (let i = 0; i < sg.cls.length; i++) im.data.set(segModel.floorIds.has(sg.cls[i]) ? [61, 220, 132, 255] : [120, 120, 120, 255], i * 4);
   ctx.putImageData(im, 0, 0); ctx.fillStyle = r.free < 0.35 ? "#ff5c5c" : "#fff"; ctx.font = "bold 9px sans-serif"; ctx.fillText(`${r.free.toFixed(1)} m`, 2, 10);
 }
+// ustawienia kamery z widoku ARCore: pochylenie i kąt widzenia dokładnie z tej klatki, wysokość z ustawień
+function arCfg(view) { const a = viewAngles(view); return { ...brain.cfg, ...a, camHeight: settings.camHeightCm / 100, hfovDeg: (2 * Math.atan(1 / view.P[0]) * 180) / Math.PI, depthFit: null }; }
 function startPathCheck(f, req) {
   checkBusy = true; const t0 = performance.now();
   const imgS = segModel ? f.grabImage(Number(settings.segSize) || 256) : null, imgD = arDepth ? f.grabImage(384) : null;
   const snap = f.viewSnapshot(), cols = 20, rows = 15, samples = [];
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const u = (c + 0.5) / cols, v = (r + 0.5) / rows; samples.push([u, v, f.depthAt(u, v)]); }
-  const floorY = floorState.floorY != null ? floorState.floorY : snap.m[13] - settings.camHeightCm / 100;
+  let floorY = floorState.floorY != null ? floorState.floorY : snap.m[13] - settings.camHeightCm / 100;
   (async () => {
     let depthAt = null, scale = null;
     if (imgD) {
       const d = await arDepth.predict(imgD, { colormap: "gray", depthViz: "metric" });
       if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-        const sc = depthScale(samples, d.depth, d.width, d.height, d.depth_range);
-        if (sc && sc > 0.2 && sc < 3) modelScale = modelScale * 0.7 + sc * 0.3;   // skala z tej klatki (ARCore widzi dalsze rzeczy)
-        scale = sc && sc > 0.2 && sc < 3 ? sc : modelScale;
+        const z = arFits.next(floorFit(d.depth, d.width, d.height, d.depth_range, arCfg(snap)), sensors.yaw, performance.now()); scale = z.fit.b; if (z.sure) floorY = snap.m[13] - settings.camHeightCm / 100;
         const [lo, hi] = d.depth_range, k = (hi - lo) / 255, w = d.width, h = d.height, g = d.depth;
-        depthAt = (u, v) => (lo + g[(Math.min(h - 1, Math.floor(v * h)) * w + Math.min(w - 1, Math.floor(u * w))) * 4] * k) * scale;
+        depthAt = (u, v) => 1 / Math.max(0.15, (1 / Math.max(0.05, lo + g[(Math.min(h - 1, Math.floor(v * h)) * w + Math.min(w - 1, Math.floor(u * w))) * 4] * k) - z.fit.a) / z.fit.b);
       }
     }
     if (!depthAt) depthAt = (u, v) => samples[Math.min(rows - 1, Math.floor(v * rows)) * cols + Math.min(cols - 1, Math.floor(u * cols))][2];   // zapas: głębia ARCore
@@ -802,21 +802,22 @@ function onArFrameInner(f) {
         detSeq++;
         lastDets = toDets(r.boxes, srcW, srcH).map((d, i) => {
           const b = r.boxes[i], nb = { x1: b.x1 / srcW, x2: b.x2 / srcW, y1: b.y1 / srcH, y2: b.y2 / srcH };
-          const dep = boxDepth(arSamples, nb);
-          if (!dep) return d;
-          const p = unprojectPoint((nb.x1 + nb.x2) / 2, (nb.y1 + nb.y2) / 2, dep, snap), q = fixAt.pt(p.x, p.z);
-          return { ...d, w: { x: q.x, z: q.z }, dist: dep, yaw: yawAtGrabAr };
+          const gr = boxGround(nb, snap, settings.camHeightCm / 100), dep = gr ? gr.d : boxDepth(arSamples, nb);   // stopy na podłodze; głębia ARCore tylko, gdy stóp nie da się ustalić
+          if (!(dep > 0.1 && dep < 6)) return { ...d, yaw: yawAtGrabAr };
+          const p = gr || unprojectPoint((nb.x1 + nb.x2) / 2, (nb.y1 + nb.y2) / 2, dep, snap), q = fixAt.pt(p.x, p.z);
+          return { ...d, w: { x: q.x, z: q.z }, dist: dep, ...(gr ? { gd: gr.d } : {}), yaw: yawAtGrabAr };
         });
         drawThumb(img, r.boxes);
         if (withDepth) {
           const d = await arDepth.predict(img, { colormap: "gray", depthViz: "metric" });
           depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-            const sc = depthScale(arSamples, d.depth, d.width, d.height, d.depth_range);
-            if (sc && sc > 0.3 && sc < 2) modelScale = modelScale * 0.8 + sc * 0.2;
-            const bx = boxesNorm(), skip = bx.length ? (u, v) => bx.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2) : null;
-            const pts = fixAt.pts3(unprojectDepthMap(d.depth, d.width, d.height, d.depth_range, snap, { scale: modelScale, skip }));
-            if (!f.lost && !verifying && performance.now() > mapPauseUntil && fixAt.th === fix.th && fixAt.tx === fix.tx) mapUpdate(pts, camAt, false);
+            const c = arCfg(snap), z = arFits.next(floorFit(d.depth, d.width, d.height, d.depth_range, c), yawAtGrabAr, grabAt), sc = floorScan(d.depth, d.width, d.height, d.depth_range, { ...c, depthFit: z.fit });
+            const prev = arFront && grabAt - arFront.t < 900 ? arFront.raw : 0;   // przeszkoda musi być w dwóch klatkach z rzędu
+            arFront = { front: Math.max(sc.front, prev), raw: sc.front, scan: sc, sure: z.sure, t: grabAt, ...fixAt.pt(snap.m[12], snap.m[14]), h: Math.atan2(-snap.m[8], snap.m[10]) + fixAt.th };
+            const fl = snap.m[13] - c.camHeight, half = (c.hfovDeg / 2) * Math.PI / 180, ppl = r.boxes.map((b) => [((b.x1 / srcW) * 2 - 1) * half - 0.06, ((b.x2 / srcW) * 2 - 1) * half + 0.06]);
+            const pts = fixAt.pts3(localToWorld(sc.pts, snap, fl, (X, F) => { const az = Math.atan2(X, F); return ppl.some((p) => az > p[0] && az < p[1]) || Math.hypot(X, F) > 3; }));
+            if (z.sure && !f.lost && !verifying && performance.now() > mapPauseUntil && fixAt.th === fix.th && fixAt.tx === fix.tx) mapUpdate(pts, camAt, false, { floorY: fl });
             depthModelN++; arStat.depth++;
           }
         }
@@ -830,9 +831,9 @@ function onArFrameInner(f) {
     const boxes = boxesNorm();
     const inBox = (u, v) => boxes.some((b) => u >= b.x1 && u <= b.x2 && v >= b.y1 && v <= b.y2);
     const all = f.sampleDepth(48, 36);
-    if (all && all.length) {
+    if ((all && all.length) || arFront) {   // bez głębi ARCore wystarczy model
       const cam = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
-      const { obst, near } = classifyPoints(all, f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
+      const { obst, near } = classifyPoints(all || [], f.pose.y, floorState, { camHeight: settings.camHeightCm / 100, cam });
       lastScan = scanFromPoints(obst, f.pose, f.hfov); lastScanAt = now;
       // ostrożna pamięć: głębia z dołu „miga” (0,3 m -> 4 m w ułamku sekundy, np. gdy widzi pod meblem na nóżkach).
       // Bierzemy najmniejszą odległość z ostatniej ~1,2 s w tym samym kierunku, pomniejszoną o przejechaną drogę.
@@ -840,7 +841,10 @@ function onArFrameInner(f) {
       while (frontHist.length && now - frontHist[0].t > 1200) frontHist.shift();
       let eff = lastScan.front;
       for (const q of frontHist) if (Math.abs(wrapA(q.h - f.pose.heading)) < 0.25) eff = Math.min(eff, q.front - Math.hypot(f.pose.x - q.x, f.pose.z - q.z));
-      lastScan = { ...lastScan, front: Math.max(0, eff), rawFront: lastScan.front };
+      const am = arFront && now - arFront.t < 1500 && Math.abs(wrapA(arFront.h - f.pose.heading)) < 0.25 ? arFront.front - Math.hypot(f.pose.x - arFront.x, f.pose.z - arFront.z) : null, rawF = lastScan.front;
+      // model głębi (z podłogi) pewniejszy niż ARCore, który przy podłodze miga; ARCore może go tylko trochę skrócić
+      if (am != null) { eff = arFront.sure ? Math.min(am, Math.max(eff, am * 0.6)) : Math.min(am, eff); lastScan = { ...lastScan, rays: arFront.scan.rays, floorFar: arFront.scan.floorFar, hfov: arFront.scan.hfov, leftFree: arFront.scan.leftFree, rightFree: arFront.scan.rightFree, freestAngle: arFront.scan.freestAngle }; }
+      lastScan = { ...lastScan, front: Math.max(0, eff), rawFront: rawF, unsure: am == null && !Number.isFinite(rawF) };
       let matched = false;
       // po zgubieniu: zanim znów coś wpiszemy, widok musi pasować do mapy (albo być nowym miejscem)
       if (verifying && !f.lost && now - lastMatchAt > 300) {
@@ -876,9 +880,9 @@ function onArFrameInner(f) {
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
 // Punkty 3D -> mapa: podłoga i wszystko między kamerą a tym, co widać, jest wolne; bliskie przeszkody – zajęte.
-function mapUpdate(pts, cam, fromAR) {
+function mapUpdate(pts, cam, fromAR, state = floorState) {
   if (!pts || !pts.length || !map) return;
-  const { floor, near } = classifyPoints(pts, cam.y, floorState, { camHeight: (handMode ? 100 : settings.camHeightCm) / 100, cam });
+  const { floor, near } = classifyPoints(pts, cam.y, state, { camHeight: (handMode ? 100 : settings.camHeightCm) / 100, cam });
   // robot jeździ po mapie zrobionej z ręki: mapy NIE zmienia; to, co widzi z dołu, trafia do warstwy tymczasowej
   if (map.hand && !handMode) {
     for (let i = 0; i < floor.length; i += 2) map.addTmpFree(floor[i], floor[i + 1], 3);
@@ -894,7 +898,7 @@ function onArEnd() {
   if (handMode && map) { map.hand = true; saveMap(); say("Mapa z ręki zapisana. Teraz postaw mnie na bazie, przodem tak jak na początku."); }
   if (playMode && map) saveMap();   // tylko do logu – następna zabawa i tak zaczyna od zera
   handMode = false; playMode = false;
-  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, glitches: fixStat.glitches, depthModelFrames: depthModelN, modelScale: +modelScale.toFixed(3) });
+  log("ar-end", { frames: ar ? ar.frames : 0, lost: ar ? ar.lost : 0, blocked: brain.blockedN || 0, jumps: fixStat.jumps, matches: fixStat.matches, glitches: fixStat.glitches, depthModelFrames: depthModelN });
   cleanup();
 }
 function drawThumb(img, boxes) {

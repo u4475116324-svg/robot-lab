@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "../js/xr.js";
+import { classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead, viewAngles, boxGround, localToWorld } from "../js/xr.js";
 import { GridMap } from "../js/map.js";
-import { scanFromPoints } from "../js/brain.js";
+import { scanFromPoints, floorFit, floorScan, Brain, CLS } from "../js/brain.js";
+import { World, room as walls, box } from "./sim3d.mjs";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 t("głębia ARCore: podłoga i ściana 1 m przed robotem", () => {
   const camY = 1.0, pts = [];
@@ -188,5 +189,21 @@ t("sprawdzenie drogi: przeszkoda z boku poza pasem robota nie blokuje", () => {
   const S = makeScene({ d: 0.7, x1: 0.35, x2: 0.7, y1: 0, y2: 0.4, cls: 10 });
   const r = freeAhead(S.cls, S.lw, S.lh, S.view, 0, { floorIds: FLOOR, depthAt: S.depthAt });
   assert.ok(r.free > 2, JSON.stringify(r));
+});
+// widok ARCore: kamera w (x, h, z), patrzy w kierunku heading (rad, + w prawo), tilt° w górę, pionowy kąt widzenia 65°, kadr 3:4
+const arView = (x, h, z, heading, tilt) => { const c = Math.cos(tilt * Math.PI / 180), s = Math.sin(tilt * Math.PI / 180), sh = Math.sin(heading), ch = Math.cos(heading), f = [sh * c, s, -ch * c], r = [ch, 0, sh], u = [-sh * s, c, ch * s], P = new Float32Array(16); P[5] = 1 / Math.tan(32.5 * Math.PI / 180); P[0] = P[5] / 0.75; return { m: Float32Array.from([...r, 0, ...u, 0, -f[0], -f[1], -f[2], 0, x, h, z, 1]), P }; };
+t("AR: pochylenie i kąt widzenia z macierzy widoku", () => { const a = viewAngles(arView(0, 0, 0, 0.7, 5)); assert.ok(Math.abs(a.tiltDeg - 5) < 0.01 && Math.abs(a.vfovDeg - 65) < 0.01, JSON.stringify(a)); });
+t("AR: odległość człowieka ze stóp na podłodze (nie z głębi ARCore)", () => {
+  for (const d of [0.6, 1, 1.8, 3]) { const h = 0.4, T = Math.tan(32.5 * Math.PI / 180), y = (H) => 0.5 - Math.tan(Math.atan2(H - 0.25, d) - 5 * Math.PI / 180) / T / 2, g = boxGround({ x1: 0.4, x2: 0.6, y1: Math.max(0, y(1.2)), y2: y(0) }, arView(2, 7, 3, h, 5), 0.25); assert.ok(g && Math.abs(g.d / d - 1) < 0.02, `${d} -> ${g && g.d}`); assert.ok(Math.hypot(g.x - (2 + Math.sin(h) * d), g.z - (3 - Math.cos(h) * d)) < 0.05); }
+  assert.ok(boxGround({ x1: 0.2, x2: 0.8, y1: 0, y2: 1 }, arView(0, 0, 0, 0, 5), 0.25).d < 0.55, "stopy pod kadrem = tuż obok"); assert.equal(boxGround({ x1: 0.4, x2: 0.6, y1: 0.1, y2: 0.4 }, arView(0, 0, 0, 0, 5), 0.25), null);
+});
+t("AR: model głębi z poprawką z podłogi trafia na mapę w dobrym miejscu, mimo ściskania odległości", () => {
+  for (let seed = 1; seed < 6; seed++) { const W = new World({ boxes: [...walls(-3, 3, -4, 3), box(-0.4, 0.4, -1.4, -1, 0, 0.8)], seeker: { x: 9, z: 9 }, real: true, seed }), f = W.frame(), v = arView(0, 0.25, 0, 0, 5), c = { ...viewAngles(v), camHeight: 0.25, rays: 31, obstacleMaxH: 0.3 }, s = floorScan(f.gray, f.w, f.h, f.range, { ...c, depthFit: floorFit(f.gray, f.w, f.h, f.range, c) }), p = localToWorld(s.pts, v, 0), k = classifyPoints(p, 0.25, { floorY: 0 }, { camHeight: 0.25, cam: { x: 0, y: 0.25, z: 0 } });
+    assert.ok(Math.abs(s.front - 1) < 0.2, "front " + s.front); let n = 0, ok = 0; for (let i = 0; i < k.near.length; i += 2) if (Math.abs(k.near[i]) < 0.3) { n++; if (Math.abs(k.near[i + 1] + 1) < 0.2) ok++; } assert.ok(n > 10 && ok / n > 0.9, `${ok}/${n}`); }
+});
+t("AR, sytuacja z logu: ARCore mówi „13 m”, a człowiek stoi tuż przed robotem -> stop i „Jestem!”, bez najechania", () => {
+  for (const mode of ["gd", "stary"]) { const W = new World({ boxes: walls(-3, 3, -4, 3), seeker: { x: 0, z: -2.5 }, real: true }), b = new Brain({ useMind: false, camHeight: 0.25, tiltDeg: 5, vfovDeg: 65, hfovDeg: 51.1, stopDist: 0.35, slowDist: 0.8 }), free = { front: Infinity, leftFree: 3, rightFree: 3, unsure: true }, MV = { forward: [0.6, 0.6], slow: [0.35, 0.35], stop: [0, 0], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3] }; b.setMap(new GridMap()); b.command("come", 0, 0); let say = "", t = 0;
+    for (; t < 30000 && b.state === "come"; t += 50) { const p = { x: W.r.x, z: W.r.z, heading: -W.r.yaw * Math.PI / 180 }, D = Math.hypot(W.r.x, W.r.z + 2.5), dets = W.dets().map((d) => ({ ...d, dist: mode === "gd" ? D : 13, w: { x: 0, z: mode === "gd" ? -2.5 : W.r.z - 13 }, ...(mode === "gd" ? { gd: D } : {}) })), r = b.update({ dets, scan: free, yaw: W.r.yaw, pose: p }, t); if (r.say) say = r.say; const m = r.motors || { l: (MV[r.move] || [0, 0])[0], r: (MV[r.move] || [0, 0])[1] }; if (t === 5000 && mode === "gd") assert.equal(r.move === "forward", false, "nic nie mierzy odległości -> jedzie powoli"); W.step(m, 0.05); }
+    assert.equal(say, "Jestem!", mode + " " + t); const D = Math.hypot(W.r.x, W.r.z + 2.5); assert.ok(D > 0.4 && D < 1, `${mode}: stanął ${D.toFixed(2)} m od człowieka`); assert.equal(W.bumps, 0); }
 });
 console.log(fails ? `\n${fails} nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

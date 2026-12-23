@@ -201,6 +201,21 @@ export function unprojectPoint(u, v, d, view) {
   const xv = ((xn - P[8]) / P[0]) * d, yv = ((yn - P[9]) / P[5]) * d, zv = -d;
   return { x: m[0] * xv + m[4] * yv + m[8] * zv + m[12], y: m[1] * xv + m[5] * yv + m[9] * zv + m[13], z: m[2] * xv + m[6] * yv + m[10] * zv + m[14] };
 }
+// Pochylenie i pionowy kąt widzenia z macierzy ARCore (dla floorFit / floorScan).
+export function viewAngles({ m, P }) { return { tiltDeg: (Math.asin(Math.max(-1, Math.min(1, -m[9]))) * 180) / Math.PI, vfovDeg: (2 * Math.atan(1 / P[5]) * 180) / Math.PI }; }
+// Gdzie stoi człowiek / kot z ramki b (u, v znormalizowane): promień przez dół ramki przecina podłogę camH pod kamerą; gdy dół ucięty kadrem –
+// najwyżej tak daleko, jak podłoga na dole kadru. ARCore przy samej podłodze podawał 5–40 m do kogoś metr dalej. Zwraca { d, x, z } albo null.
+export function boxGround(b, view, camH) {
+  const { m, P } = view, u = (b.x1 + b.x2) / 2, cut = b.y2 > 0.96, v = cut ? 1 : b.y2, xv = (2 * u - 1 - P[8]) / P[0], yv = (1 - 2 * v - P[9]) / P[5];
+  const wx = m[0] * xv + m[4] * yv - m[8], wy = m[1] * xv + m[5] * yv - m[9], wz = m[2] * xv + m[6] * yv - m[10], L = Math.hypot(wx, wz); if (!(wy < -0.035 * L)) return null;
+  const t = Math.min(-camH / wy, 5 / L); return { d: L * t, x: m[12] + wx * t, z: m[14] + wz * t, cut };
+}
+// Punkty z floorScan (w prawo, w przód, wysokość) -> świat [x, y, z, ...] dla widoku; floorY: wysokość podłogi w układzie ARCore.
+export function localToWorld(pts, { m }, floorY, skip = null) {
+  const l = Math.hypot(m[8], m[10]) || 1, fx = -m[8] / l, fz = -m[10] / l, out = new Float32Array(pts.length); let n = 0;
+  for (let i = 0; i < pts.length; i += 3) { const X = pts[i], F = pts[i + 1]; if (skip && skip(X, F)) continue; out[n++] = m[12] + fx * F - fz * X; out[n++] = floorY + pts[i + 2]; out[n++] = m[14] + fz * F + fx * X; }
+  return out.subarray(0, n);
+}
 // Głębia obiektu: mediana próbek ARCore w środkowej części ramki (u, v znormalizowane).
 export function boxDepth(samples, b) {
   const mx = (b.x2 - b.x1) * 0.25, my = (b.y2 - b.y1) * 0.25, ds = [];
