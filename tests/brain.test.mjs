@@ -465,5 +465,11 @@ t("obrót o 90° w prawo kończy się po 90°", () => {
   let r = b.update({ dets: [], scan: free, yaw: 0 }, 100); assert.equal(r.move, "turnRight");
   r = b.update({ dets: [], scan: free, yaw: -95 }, 1500); assert.equal(b.state, "idle");
 });
+t("mapa z zabawy: przeszkody bledną, wolna podłoga zostaje", () => {
+  const m = new GridMap(); m.addObstacle(1, 1, 100); m.addFree(0, 0, 100);
+  for (let i = 0; i < 30; i++) m.decayObstacles(0.97);
+  assert.ok(m.occ[m.cell(1, 1)] < 45 && m.occ[m.cell(1, 1)] > 0, "przeszkoda zbladła: " + m.occ[m.cell(1, 1)]);
+  assert.equal(m.occ[m.cell(0, 0)], -100);
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

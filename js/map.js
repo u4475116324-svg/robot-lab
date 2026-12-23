@@ -81,6 +81,8 @@ export class GridMap {
   addTmpFree(x, z, w = 3) { const c = this.cell(x, z); if (c >= 0 && this.tmp[c] > 0 && this.tmp[c] < 50) this.tmp[c] = Math.max(0, this.tmp[c] - w); }
   decayTmp(k = 0.85) { const t = this.tmp; for (let i = 0; i < t.length; i++) if (t[i]) t[i] = Math.trunc(t[i] * k); }
   clearTmp() { this.tmp.fill(0); }
+  // mapa z zabawy (z poziomu podłogi): przeszkody powoli bledną, jeśli robot ich znowu nie zobaczy – szum sam znika
+  decayObstacles(k = 0.97) { const o = this.occ; for (let i = 0; i < o.length; i++) if (o[i] > 0) o[i] = Math.trunc(o[i] * k); }
   addObstacle(x, z, w = 12) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.min(100, this.occ[c] + w); }
   addFree(x, z, w = 6) { const c = this.cell(x, z); if (c >= 0) this.occ[c] = Math.max(-100, this.occ[c] - w); }
   // swobodne miejsce wzdłuż promienia od robota do punktu (bez samego punktu)

@@ -164,6 +164,7 @@
   <div class="row">
     <button id="btnHandMap">🗺️ Mapuj z ręki</button>
     <button id="btnStartAr" class="primary">Start z mapą (ARCore)</button>
+    <button id="btnStartPlay" class="primary">🎮 ARCore bez mapy (mapuje w trakcie)</button>
     <button id="btnStart">Start bez mapy</button>
     <button id="btnStop" disabled>Stop</button>
   </div>
@@ -204,6 +205,10 @@
       i naciśnij „Mapuj z ręki”. Trzymaj telefon na wysokości pasa, kamerą lekko w dół, idź powoli i obracaj się wolno.
       Drzwi otwórz wcześniej i nie zasłaniaj kamery ręką – duże ruchome rzeczy przed kamerą mylą ARCore. Gdy mapa się rozjedzie, „↶ Cofnij mapę”. W każdym pokoju powiedz „to jest kuchnia” itd.
       Na koniec Stop. Potem postaw robota (telefon) na bazie, przodem w tę samą stronę, i „Start z mapą” – robot korzysta z tej mapy i tylko ją uzupełnia.</p>
+    <p class="dim"><b>🎮 ARCore bez mapy:</b> robot startuje gdziekolwiek i mapuje po drodze, z poziomu podłogi. Działają wszystkie komendy
+      („chodź”, „szukaj mnie”, „goń kota”, „chowaj się”), obroty liczy ARCore (bez żyroskopu), a „to jest kuchnia” zapamiętuje miejsce na tę zabawę.
+      Ta mapa jest osobna – nie zmienia mapy z ręki – i przy kolejnym starcie zaczyna się od zera. Przeszkody, których robot dawno nie widział, powoli bledną.
+      Uwaga: ARCore używa tylnej kamery – musi patrzeć do przodu robota.</p>
     <p class="dim"><b>Z mapą (ARCore):</b> postaw telefon w miejscu, które będzie „bazą”, i naciśnij start. Przejedź spokojnie po mieszkaniu
       (Ty jesteś silnikami – rób to, co każe strzałka, albo jedź sam przy pierwszym objeździe) i w każdym pokoju powiedz „to jest kuchnia”, „to jest sypialnia” itd.
       Miejsce do chowania się nazwij „kryjówka”. Mapa zapisuje się w telefonie; następny start zrób z tego samego miejsca i ustawienia (baza), wtedy mapa się zgadza.
@@ -278,6 +283,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.7.0"></script>
+<script type="module" src="js/app.js?v=0.7.1"></script>
 </body>
 </html>
