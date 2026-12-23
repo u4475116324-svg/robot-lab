@@ -29,5 +29,5 @@ t("reakcja: stop, cofnięcie, obrót w wolniejszą stronę i dalej; trzeci raz =
   assert.deepEqual([mv[39], mv[44], mv[54]], ["stop", "back", "turnLeftSlow"]); assert.ok(said.includes("Utknąłem!"), said.join()); assert.equal(b.state, "idle"); assert.ok(T <= 10000);
 });
 t("ręczne „do przodu” i sztuczki: po prostu stop", () => { for (const c of ["forward", "dance"]) { const b = new Brain(); b.command(c, 0, 0); const r = b.update({ dets: [], scan: free, stalled: "drive" }, 100); assert.equal(r.move, "stop"); assert.equal(b.state, "idle"); } });
-t("oparł się o człowieka, do którego jechał = „Jestem!”", () => { const b = new Brain({ confirmHits: 1 }); b.command("come", 0, 0); const d = [{ cls: CLS.person, cx: 0, h: 0.75, bot: 0.8 }]; b.update({ dets: d, scan: free }, 50); assert.equal(b.update({ dets: d, scan: free, stalled: "drive" }, 100).say, "Jestem!"); });
+t("oparł się o człowieka, do którego jechał = „Jestem!”", () => { const b = new Brain({ confirmHits: 1 }); b.command("come", 0, 0); const d = [{ cls: CLS.person, cx: 0, h: 0.68, bot: 0.9 }]; b.update({ dets: d, scan: free }, 50); assert.equal(b.update({ dets: d, scan: free, stalled: "drive" }, 100).say, "Jestem!"); });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

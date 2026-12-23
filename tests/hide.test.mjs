@@ -1,8 +1,8 @@
 // Chowanie się bez ARCore: geometria kamery, skala głębi, mapa okolicy i całe przebiegi w symulowanym mieszkaniu 3D.
 import assert from "node:assert/strict";
-import { Brain, CLS, floorScan, floorScale, personDist } from "../js/brain.js";
+import { Brain, CLS, floorScan, floorScale, ScaleTracker, personDist } from "../js/brain.js";
 import { HideMap, corridorFront } from "../js/hidemap.js";
-import { World, runCommand, SCENES, room, box, chair, table } from "./sim3d.mjs";
+import { World, runCommand, SCENES, FLATS, room, box, chair, table } from "./sim3d.mjs";
 let fails = 0;
 const t = (name, fn) => { try { fn(); console.log("ok  ", name); } catch (e) { fails++; console.log("FAIL", name, "\n     ", e.message); } };
 const cfg = { camHeight: 0.19, tiltDeg: 20.8, vfovDeg: 65, rays: 31, obstacleMaxH: 0.23, hfovDeg: 51.1 };
@@ -48,5 +48,26 @@ t("po schowaniu: człowiek podchodzi -> „Znalazłeś mnie!”", () => {
 });
 t("szukanie dalej działa w pokojach z meblami", () => { for (const n of ["stół i krzesła", "fotel w rogu"]) { const W = new World({ ...SCENES[n], start: { x: 0.3, z: 0.4, yaw: 180 } }), R = runCommand(W, "find", { maxS: 60 }); assert.equal(R.says.at(-1), "Jestem!"); assert.equal(W.bumps, 0); } });
 t("bez głębi (model nie działa) kończy uczciwie, nie krąży bez końca", () => { const b = new Brain({ ...cfg, useMind: false }); b.command("hide", 0, 0); let s = [], y = 0, T = 0; for (; T < 90000 && b.state === "hide"; T += 50) { const r = b.update({ dets: [], scan: null, yaw: y }, T); if (/Left/.test(r.move)) y += 5; if (/Right/.test(r.move)) y -= 5; if (r.say) s.push(r.say); } assert.equal(b.state, "hidden"); assert.ok(T < 60000, T); });
-void table; void chair;
+// warunki z prawdziwego logu (real): skala głębi pływa 0,25–0,6 z widokiem, cienkie nogi znikają, obrót szybszy i z bezwładnością
+t("skala z podłogi, gdy pół kadru zasłania mebel, i pożyczanie jej między klatkami", () => {
+  const f = at([...room(-3, 3, -4, 3), box(0.05, 1.2, -0.7, -0.3, 0, 0.8)], undefined, { scale: 0.4 }).frame(), x = floorScale(f.gray, f.w, f.h, f.range, cfg, 1); assert.ok(x && Math.abs(x / 0.4 - 1) < 0.1, x);
+  const k = new ScaleTracker(0.5); assert.deepEqual(k.next(null, 0, 0), { scale: 0.5, sure: false }); k.next(0.3, 0, 100);
+  assert.deepEqual(k.next(null, 8, 600), { scale: 0.3, sure: true }); assert.equal(k.next(null, 60, 700).sure, false); assert.equal(k.next(null, 0, 5000).sure, false);
+});
+t("wjeżdża w przejście 45 cm między stołem a kanapą", () => {
+  const boxes = SCENES["salon: stół 45 cm od kanapy"].boxes, W = at(boxes, { x: -0.87, z: -0.3, yaw: 180 }, { tilt: 5 }), m = new HideMap({}), c5 = { ...cfg, tiltDeg: 5, depthScale: W.scale };
+  for (const [x, z, y] of [[-0.87, -0.9, 180], [-0.87, -0.9, 200], [-0.87, -0.9, 160], [-0.87, -0.3, 180], [-0.87, -0.3, 200], [-0.87, -0.3, 160]]) { W.r = { x, z, yaw: y }; for (let i = 0; i < 3; i++) { const f = W.frame(); m.integrate(floorScan(f.gray, f.w, f.h, f.range, c5, 1).pts, x, z, y, 51.1); } }
+  const s = m.route({ x: -0.87, z: -0.3 }, { x: -0.87, z: 1.7 }, { radius: 0.12, under: false }); assert.ok(s && Math.abs(s.z - 1.7) < 0.35, JSON.stringify(s && [s.x, s.z])); assert.ok(s.path.every((p) => p.x > -1.1 && p.x < -0.65), "jedzie przejściem, a nie dookoła");
+});
+t("krzesła i stoły omija w całości, a z opcją „wjeżdżaj pod” – nie", () => {
+  const W = at([...room(-2, 2, -3, 2), ...table(-0.6, 0.6, -1.8, -0.9)], undefined, { tilt: 5 }), m = new HideMap({}); for (let i = 0; i < 4; i++) { const f = W.frame(); m.integrate(floorScan(f.gray, f.w, f.h, f.range, { ...cfg, tiltDeg: 5, depthScale: W.scale }, 1).pts, 0, 0, 0, 51.1); }
+  const go = (under) => m.route({ x: 0, z: 0 }, { x: 0, z: -2.3 }, { under }), inside = (s) => s && s.path.some((p) => Math.abs(p.x) < 0.45 && p.z < -1.05 && p.z > -1.65);
+  assert.ok(inside(go(true))); assert.ok(!inside(go(false)));
+});
+for (const n of ["kanapa w pokoju", "drzwi na korytarz", "stół i krzesła"]) t("prawdziwe warunki z logu: " + n + " -> schowany", () => { const W = new World({ ...SCENES[n], real: true, tilt: 18.4, seed: 1 }), R = runCommand(W, "hide", { cfg: { tiltDeg: 18.4 } }); assert.ok(W.hiddenTruth() >= 0.6, R.says.join(" | ") + W.hiddenTruth()); });
+for (const n of Object.keys(FLATS)) t("szukanie zwiedza mieszkanie: " + n, () => { const W = new World({ ...FLATS[n], real: true, tilt: 5, seed: 1, start: { x: 0, z: -0.3, yaw: 80 } }), R = runCommand(W, "find", { maxS: 200, cfg: { tiltDeg: 5 } }); assert.equal(R.says.at(-1), "Jestem!", R.says.join(" | ")); assert.ok(Math.hypot(W.r.x - W.seeker.x, W.r.z - W.seeker.z) < 1); });
+t("szukanie: duży model pytany najwyżej raz i dopiero, gdy nie ma dokąd jechać", () => {
+  const W = new World({ boxes: room(-1.5, 1.5, -1.5, 1.5), seeker: { x: 9, z: 9 }, tilt: 5 }), asks = []; const R = runCommand(W, "find", { maxS: 200, cfg: { tiltDeg: 5, useMind: true }, onStep: (b, r, T) => { if (r.need && !r.need.waiting) { asks.push(T); b.setMindResult({ visible: false, direction: "none" }); } } });
+  assert.ok(asks.length <= 1, "pytań: " + asks.length); assert.match(R.says.at(-1), /nie mogę cię znaleźć/);
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

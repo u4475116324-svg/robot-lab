@@ -1,19 +1,19 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorScale, scanFromPoints } from "./brain.js?v=0.8.1";
-import { GridMap } from "./map.js?v=0.8.1";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.1";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.1";
-import { StallGuard } from "./stall.js?v=0.8.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorScale, ScaleTracker, scanFromPoints } from "./brain.js?v=0.8.2";
+import { GridMap } from "./map.js?v=0.8.2";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.2";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.2";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.2";
+import { StallGuard } from "./stall.js?v=0.8.2";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.2";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.1";
+const VERSION = "0.8.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -35,7 +35,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 20, robotWidthCm: 20, stallGuard: true,
+  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 20, robotWidthCm: 20, stallGuard: true, goUnder: false, logDepth: false,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -51,7 +51,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["stallGuard", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -66,15 +66,21 @@ function bindSettings() {
   }
 }
 // Model głębi myli skalę (u nas widzi wszystko ok. 2× dalej) – poprawkę liczymy z podłogi, której odległość znamy z wysokości kamery.
-const SCALE_KEY = "robot-depth-scale", scaleHist = [];
-let camScale = Number(localStorage.getItem(SCALE_KEY)) || 0.6, scaleLogged = 0;
-function learnScale(d) {
-  const x = floorScale(d.depth, d.width, d.height, d.depth_range, brain.cfg);
-  if (!x || x < 0.2 || x > 2) return;
-  scaleHist.push(x); if (scaleHist.length > 25) scaleHist.shift();
-  if (scaleHist.length < 4) return;
-  camScale = +[...scaleHist].sort((a, b) => a - b)[scaleHist.length >> 1].toFixed(3);
-  if (Math.abs(camScale / (scaleLogged || 1e9) - 1) > 0.08) { scaleLogged = camScale; log("depth-scale", { scale: camScale, n: scaleHist.length }); localStorage.setItem(SCALE_KEY, String(camScale)); }
+// W logu skala skakała 0,2–0,6 zależnie od widoku, więc każda klatka dostaje własną (ScaleTracker).
+const SCALE_KEY = "robot-depth-scale", scales = new ScaleTracker(Number(localStorage.getItem(SCALE_KEY)) || 0.45);
+let camScale = scales.prior, floorSeen = 0, floorAll = 0, scaleLogged = 0, depthLogAt = 0, depthLogN = 0;
+function frameScale(d, yaw, t) {
+  const x = floorScale(d.depth, d.width, d.height, d.depth_range, brain.cfg), z = scales.next(x, yaw, t);
+  camScale = z.scale; floorAll++; if (x) floorSeen++;
+  if (floorAll % 40 === 0) { log("floor", { seen: floorSeen, of: floorAll, median: +scales.median.toFixed(3), tilt: sensors.tiltDeg && +sensors.tiltDeg.toFixed(1) }); }
+  if (Math.abs(scales.median / (scaleLogged || 1e9) - 1) > 0.1 && scales.h.length > 5) { scaleLogged = scales.median; localStorage.setItem(SCALE_KEY, scaleLogged.toFixed(3)); }
+  return { ...z, floor: !!x };
+}
+// opcja: małe mapy głębi (36×48, bez zdjęć) w logu – do strojenia na prawdziwym mieszkaniu
+function logDepthFrame(d, z, yaw) {
+  const now = performance.now(); if (!settings.logDepth || now - depthLogAt < 700 || depthLogN > 350 || !/hide|find|come|chase/.test(brain.state)) return;
+  depthLogAt = now; depthLogN++; let b = ""; for (let y = 0; y < 48; y++) for (let x = 0; x < 36; x++) b += String.fromCharCode(d.depth[(Math.floor((y + 0.5) * d.height / 48) * d.width + Math.floor((x + 0.5) * d.width / 36)) * 4]);
+  log("depth", { w: 36, h: 48, range: d.depth_range.map((v) => +v.toFixed(3)), scale: +z.scale.toFixed(3), sure: z.sure, yaw: +yaw.toFixed(1), tilt: +brain.cfg.tiltDeg.toFixed(1), z: btoa(b) });
 }
 function brainConfig() {
   return {
@@ -83,7 +89,7 @@ function brainConfig() {
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
-    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, depthScale: camScale,
+    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, under: !!settings.goUnder, depthScale: camScale,
     obstacleMaxH: settings.robotHeightCm / 100 + 0.03,   // co wisi wyżej (blat, siedzisko krzesła), pod tym robot przejedzie
     // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
     hfovDeg: (2 * Math.atan(Math.tan(((settings.vfovDeg || 65) * Math.PI) / 360) * 0.75) * 180) / Math.PI,
@@ -446,7 +452,7 @@ function decide(now) {
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
     ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
-    ...(res.state === "hide" && brain.hz ? { hz: [+brain.hz.odo.x.toFixed(2), +brain.hz.odo.z.toFixed(2), brain.hz.depthN] } : {}),
+    ...(brain.hz && lastDepthFrame ? { sure: lastDepthFrame.sure } : {}), ...(brain.hz ? { hz: [+brain.hz.odo.x.toFixed(2), +brain.hz.odo.z.toFixed(2), brain.hz.depthN] } : {}),
     ...(stall.shift && !arRunning ? { shift: +stall.shift.v.toFixed(2) } : {}),
     fresh: detsFresh, bearing: brain.target && brain.target.bearing != null ? Math.round(brain.target.bearing) : null, motors: res.motors || null,
   }); }
@@ -494,12 +500,12 @@ async function startCameraMode() {
         if (cycle % 2 === 0 || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-            learnScale(d); applyBrainConfig();
+            applyBrainConfig(); const z = frameScale(d, yawAtGrab, tAtGrab); brain.cfg.depthScale = z.scale; logDepthFrame(d, z, yawAtGrab);
             const sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg), raw = sc.front;
             if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
             prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
             const half = brain.cfg.hfovDeg / 2, people = r.boxes.filter((b) => b.cls === CLS.person || b.cls === CLS.cat).map((b) => ({ az: ((b.x1 + b.x2) / srcW - 1) * half, half: ((b.x2 - b.x1) / srcW) * half }));
-            lastDepthFrame = { pts: sc.pts, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people }; depthSeq++;
+            lastDepthFrame = { pts: sc.pts, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people, sure: z.sure }; depthSeq++;
           }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
@@ -948,6 +954,9 @@ function updateStats() {
   }
   setStat("stFps", fps.toFixed(1), "cykli/s"); setStat("stDet", Math.round(detMs), "det ms");
   setStat("stDepth", Math.round(depthMs), "głębia ms"); setStat("stTilt", sensors.tiltDeg != null ? Math.round(sensors.tiltDeg) + "°" : "–", "pochyl.");
+  // czy kamera widzi podłogę: od tego zależy, czy robot dobrze ocenia odległości
+  const tl = sensors.tiltDeg, pct = floorAll > 10 ? Math.round((100 * floorSeen) / floorAll) : null;
+  $("#status").textContent = "bez mapy" + (pct != null ? ` · podłogę widać w ${pct}% klatek` : "") + (settings.camera === "user" && tl != null && (tl > 11 || tl < -3) ? ` · ⚠ telefon patrzy ${Math.abs(Math.round(tl))}° w ${tl > 0 ? "górę" : "dół"}, ustaw 3–8° w górę` : "");
   $("#stFront").textContent = lastScan && Number.isFinite(lastScan.front) ? lastScan.front.toFixed(2) + " m" : "wolno";
   $("#stYaw").textContent = Math.round(sensors.yaw) + "°";
 }
@@ -971,7 +980,7 @@ function drawLoop() {
 }
 function drawRadar(c, W, H) {
   // chowanie: zamiast radaru mapa okolicy z góry (biały = przeszkoda, niebieski = da się wjechać pod spód, czerwony = szukający, żółty = kryjówka)
-  if (brain.hz && (brain.state === "hide" || brain.state === "hidden")) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot }); return; }
+  if (brain.hz && /hide|hidden|find|come|chase/.test(brain.state)) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot }); return; }
   c.clearRect(0, 0, W, H);
   const maxR = 3, ox = W / 2, oy = H - 12, s = (H - 24) / maxR;
   c.strokeStyle = "#1f242b"; c.fillStyle = "#8a93a0"; c.font = "12px system-ui"; c.lineWidth = 1;

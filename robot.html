@@ -247,6 +247,8 @@
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label>Szerokość robota z kołami (cm) – którędy się zmieści <input type="number" id="set-robotWidthCm" step="1" min="8" max="50"></label>
       <label class="chk"><input type="checkbox" id="set-stallGuard"> stop, gdy silniki pracują, a robot stoi w miejscu (utknął albo w coś wjechał)</label>
+      <label class="chk"><input type="checkbox" id="set-goUnder"> wjeżdżaj pod krzesła i stoły (domyślnie omija je w całości, bo cienkich nóg kamera prawie nie widzi)</label>
+      <label class="chk"><input type="checkbox" id="set-logDepth"> dopisuj do logu małe mapy głębi 36×48 (nie zdjęcia, ale widać na nich kształty mebli i ludzi) – pomaga stroić jazdę</label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
       <label>Imię robota (odpowiada na nie i na „robot”, „kotek”) <input type="text" id="set-robotName"></label>
       <label>Prędkość jazdy (% mocy, domyślnie 60) <input type="number" id="set-driveSpeed" step="5" min="15" max="100"></label>
@@ -261,7 +263,7 @@
   <details>
     <summary>Umysł (VLM) – do trudniejszych sytuacji</summary>
     <div class="grid2">
-      <label class="chk full"><input type="checkbox" id="set-useMind"> używaj umysłu (szukanie bez skutku, chowanie, „co widzisz?”)</label>
+      <label class="chk full"><input type="checkbox" id="set-useMind"> używaj umysłu – dużego modelu („co widzisz?”; przy szukaniu najwyżej raz, gdy nie ma już dokąd jechać)</label>
       <label>Gdzie myśli
         <select id="set-mindBackend">
           <option value="local">na telefonie (LFM2.5-VL)</option>
@@ -291,6 +293,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.8.1"></script>
+<script type="module" src="js/app.js?v=0.8.2"></script>
 </body>
 </html>

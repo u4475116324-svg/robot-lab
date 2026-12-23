@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.8.1";
+import { MinHeap } from "./map.js?v=0.8.2";
 
 const DEG = Math.PI / 180;
 
@@ -96,59 +96,93 @@ export class HideMap {
     const now = frac(0); return now < 0.4 ? now / 2 : (now + Math.min(frac(0.35), frac(-0.35))) / 2;
   }
 
-  /* Najlepsze miejsce do schowania osiągalne z (R.x, R.z). Zwraca { x, z, hidden 0…1, under, score, path, len } albo null. */
-  best(R, S, { eye = 1.55, radius = 0.15, keep = null, only = null } = {}) {
-    const C = 2, N = Math.floor(this.n / C), r = this.res * C, blocked = new Uint8Array(N * N), infl = new Uint8Array(N * N);
-    const free = new Uint8Array(N * N), solid = new Uint8Array(N * N), over = new Uint8Array(N * N), expo = new Uint8Array(N * N);
-    for (let j = 0; j < N * C; j++) for (let i = 0; i < N * C; i++) {
-      const c = j * this.n + i, k = Math.floor(j / C) * N + Math.floor(i / C), v = this.occ[c];
-      const tall = this.over[c] > 10 && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // ściana / szafa widziana tylko wyżej
-      if (v > 35 || tall) blocked[k] = 1; else if (v < -5) free[k]++;
-      if (this.solid[c] && v >= -5) solid[k] = 1;
-      if (this.over[c] > 10 && this.hi[c] < 1.2) over[k] = 1;   // blat, siedzisko – nie ściana
-      if (this.exposed[c]) expo[k] = 1;
+  isUnder(x, z) { const c = this.cell(x, z); if (c < 0) return false; let n = 0; for (const k of [c, c + 1, c - 1, c + this.n, c - this.n]) if (this.over[k] > 10 && this.hi[k] < 1.2) n++; return n >= 3; }
+
+  // najkrótsze drogi z R do wszystkiego w oknie 7,5 × 7,5 m; radius: pół szerokości robota + zapas; S: szukający (omijać) albo null;
+  // under = false: krzesła i stoły omija w całości (nóg kamera prawie nie widzi, blat i siedzisko – tak)
+  reach(R, S, { radius = 0.12, under: goUnder = true } = {}) {
+    const n = this.n, r = this.res, W = Math.min(n, 150), ci = (v) => Math.floor((v - this.origin) / r), ctr = (i) => this.origin + (i + 0.5) * r;
+    const ri = ci(R.x), rj = ci(R.z); if (ri < 2 || rj < 2 || ri >= n - 2 || rj >= n - 2) return null;
+    const i0 = Math.max(0, Math.min(n - W, ri - (W >> 1))), j0 = Math.max(0, Math.min(n - W, rj - (W >> 1)));   // okno 7,5 × 7,5 m wokół robota
+    const K = 6, dist = new Float32Array(W * W).fill(K), soft = new Uint8Array(W * W), g2 = (i, j) => (j + j0) * n + i + i0;
+    for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
+      const c = g2(i, j), v = this.occ[c], hang = this.over[c] > 10, tall = hang && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // tall: ściana / szafa widziana tylko wyżej
+      if (!goUnder && hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < W && y < W) soft[y * W + x] = 1; }
+      if (!(v > 35 || tall)) continue;
+      for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
-    const rad = Math.ceil(radius / r), near = new Uint8Array(N * N);
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (blocked[j * N + i]) for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) {
-      const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= N || y >= N) continue;
-      const d2 = a * a + b * b; if (d2 * r * r <= radius * radius + 1e-9 || d2 <= (rad - 1) * (rad - 1)) infl[y * N + x] = 1; if (d2 <= 16) near[y * N + x] = 1;
-    }
-    const tight = new Uint8Array(N * N);   // tuż obok przeszkody: przejezdne, ale drożej – robot jedzie środkiem przejścia (np. między nogami krzesła)
-    for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++) if (!infl[j * N + i]) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (infl[(j + b) * N + i + a]) { tight[j * N + i] = 1; break; }
-    const ci = (v) => Math.floor((v - this.origin) / r), ctr = (i) => this.origin + (i + 0.5) * r;
-    const si = ci(R.x), sj = ci(R.z); if (si < 1 || sj < 1 || si >= N - 1 || sj >= N - 1) return null;
-    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const k = (sj + b) * N + si + a; if (!blocked[k]) infl[k] = 0; }
-    // najkrótsze drogi do wszystkich miejsc (Dijkstra); po nieznanym drożej i najwyżej 0,8 m w głąb
-    const g = new Float32Array(N * N).fill(Infinity), from = new Int32Array(N * N).fill(-1), unk = new Uint8Array(N * N), done = new Uint8Array(N * N), heap = new MinHeap();
-    const s = sj * N + si; g[s] = 0; heap.push(s, 0);
+    const rc = radius / r, si = ri - i0, sj = rj - j0, s = sj * W + si;
+    // najkrótsze drogi (Dijkstra): środkiem przejść, po nieznanym drożej i najwyżej 0,8 m w głąb, z dala od szukającego
+    const g = new Float32Array(W * W).fill(Infinity), from = new Int32Array(W * W).fill(-1), unk = new Uint8Array(W * W), done = new Uint8Array(W * W), heap = new MinHeap();
+    g[s] = 0; heap.push(s, 0);
     while (heap.size) {
-      const k = heap.pop(); if (done[k]) continue; done[k] = 1;
-      const x = k % N, y = (k - x) / N;
+      const k = heap.pop(); if (done[k]) continue; done[k] = 1; if (g[k] > 9) break;
+      const x = k % W, y = (k - x) / W, sk = S ? Math.hypot(ctr(x + i0) - S.x, ctr(y + j0) - S.z) : 0;
       for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
-        if (!a && !b) continue; const i = x + a, j = y + b; if (i < 0 || j < 0 || i >= N || j >= N) continue;
-        const m = j * N + i; if (infl[m] || done[m]) continue;
-        if (a && b && (infl[y * N + i] || infl[j * N + x])) continue;
-        const known = free[m] >= 2, u = known ? 0 : unk[k] + 1; if (!known && (solid[m] || u > 8)) continue;
-        const sd = Math.hypot(ctr(i) - S.x, ctr(j) - S.z); if (sd < 0.45 && sd < Math.hypot(ctr(x) - S.x, ctr(y) - S.z)) continue;   // nie przejeżdżaj szukającemu po nogach
-        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (tight[m] ? 2 : 1) * (sd < 1.1 ? 2.5 : 1);
+        if (!a && !b) continue; const i = x + a, j = y + b; if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1) continue;
+        const m = j * W + i; if (done[m]) continue;
+        const nearR = Math.abs(i - si) <= 2 && Math.abs(j - sj) <= 2; if (dist[m] < rc && !(nearR && dist[m] > 0.5) && !(dist[m] > dist[k] && dist[k] < rc)) continue;   // ze ścisku wolno tylko wyjeżdżać
+        const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && (this.solid[c] || u > 16)) continue;
+        const sd = S ? Math.hypot(ctr(i + i0) - S.x, ctr(j + j0) - S.z) : 9; if (sd < 0.45 && sd < sk) continue;   // nie przejeżdżaj szukającemu po nogach
+        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * (soft[m] ? 8 : 1) * (sd < 1.1 ? 2.5 : 1);
         if (w < g[m]) { g[m] = w; from[m] = k; unk[m] = u; heap.push(m, w); }
       }
     }
-    let best = null; const kk = keep ? ci(keep.z) * N + ci(keep.x) : -1;
-    for (let j = 1; j < N - 1; j++) for (let i = 1; i < N - 1; i++) {
-      const k = j * N + i; if (!(g[k] < 7) || expo[k]) continue;
-      const x = ctr(i), z = ctr(j), ds = Math.hypot(x - S.x, z - S.z); if (ds < 0.8) continue;
-      let ov = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) ov += over[(j + b) * N + i + a];
-      const under = ov >= 5 && free[k] >= 2; if ((only === "under") !== under && only) continue;
-      const up = (under ? 0.3 : 0) + (near[k] ? 0.08 : 0) + 0.03 * Math.min(ds, 4) - 0.07 * g[k] - (unk[k] ? 0.1 + 0.02 * unk[k] : 0) + (Math.abs(k - kk) <= 1 || Math.abs(Math.abs(k - kk) - N) <= 1 ? 0.12 : 0);
+    return { g, from, unk, dist, soft, W, i0, j0, K };
+  }
+  pathTo(q, k) { const p = []; for (; k !== -1; k = q.from[k]) p.push({ x: this.origin + ((k % q.W) + q.i0 + 0.5) * this.res, z: this.origin + (Math.floor(k / q.W) + q.j0 + 0.5) * this.res }); return p.reverse(); }
+
+  /* Najlepsze miejsce do schowania. Zwraca { x, z, hidden 0…1, under, score, path, len } albo null. */
+  best(R, S, { eye = 1.55, radius = 0.12, keep = null, only = null, under: goUnder = true } = {}) {
+    const q = this.reach(R, S, { radius, under: goUnder }); if (!q) return null;
+    const { g, unk, dist, soft, W, i0, j0, K } = q, n = this.n, r = this.res, ci = (v) => Math.floor((v - this.origin) / r), ctr = (i) => this.origin + (i + 0.5) * r, g2 = (i, j) => (j + j0) * n + i + i0;
+    let best = null; const ki = keep ? ci(keep.x) - i0 : -99, kj = keep ? ci(keep.z) - j0 : -99;
+    for (let j = 2; j < W - 2; j += 2) for (let i = 2; i < W - 2; i += 2) {
+      const k = j * W + i, c = g2(i, j); if (!(g[k] < 7) || this.exposed[c]) continue;
+      const x = ctr(i + i0), z = ctr(j + j0), ds = Math.hypot(x - S.x, z - S.z); if (ds < 0.8) continue;
+      let ov = 0; if (goUnder) for (let b = -2; b <= 2; b += 2) for (let a = -2; a <= 2; a += 2) { const e = g2(i + a, j + b); if (this.over[e] > 10 && this.hi[e] < 1.2) ov++; }
+      const under = ov >= 5 && this.occ[c] < -5; if (only && (only === "under") !== under) continue; if (!goUnder && soft[k]) continue;
+      const up = (under ? 0.3 : 0) + (dist[k] < K ? 0.08 : 0) + 0.03 * Math.min(ds, 4) - 0.07 * Math.min(g[k], 5) - (unk[k] ? 0.1 + 0.01 * unk[k] : 0) + (Math.abs(i - ki) <= 2 && Math.abs(j - kj) <= 2 ? 0.12 : 0);
       if (best && 1 + up <= best.score) continue;   // nawet w pełni schowany nie byłby lepszy
       const hidden = this.hiddenFrac(x, z, S, eye), score = hidden + up;
       if (!best || score > best.score) best = { x, z, hidden, under, score, k, len: g[k], unknown: !!unk[k] };
     }
     if (!best) return null;
-    const path = []; for (let k = best.k; k !== -1; k = from[k]) path.push({ x: ctr(k % N), z: ctr(Math.floor(k / N)) });
-    best.path = path.reverse(); delete best.k; return best;
+    best.path = this.pathTo(q, best.k); delete best.k; return best;
   }
+
+  /* Dokąd jechać, żeby zobaczyć coś nowego: wolne miejsce na granicy nieznanego (np. próg drugiego pokoju), z dala od miejsc, gdzie już się rozglądałem. */
+  frontier(R, { visited = [], radius = 0.12, under = true, yaw = 0, keep = null } = {}) {
+    const q = this.reach(R, null, { radius, under }); if (!q) return null;
+    const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
+    for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
+      const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] || this.occ[c] > -5) continue;
+      let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
+      if (u < 9) continue;
+      const x = this.origin + (i + i0 + 0.5) * this.res, z = this.origin + (j + j0 + 0.5) * this.res;
+      let vd = 9; for (const v of visited) vd = Math.min(vd, Math.hypot(v.x - x, v.z - z)); if (vd < 0.8) continue;
+      const d = Math.hypot(x - R.x, z - R.z) || 1, ahead = (-(x - R.x) * Math.sin(y) - (z - R.z) * Math.cos(y)) / d;
+      const score = Math.min(1, u / 24) + 0.2 * Math.min(vd, 4) - 0.1 * g[k] + 0.12 * ahead + (keep && Math.hypot(keep.x - x, keep.z - z) < 0.35 ? 0.25 : 0);
+      if (!best || score > best.score) best = { x, z, score, k, len: g[k], hidden: 0 };
+    }
+    if (!best) return null;
+    best.path = this.pathTo(q, best.k); delete best.k; return best;
+  }
+  // czy robot przejedzie prosto z R do P (pas o szerokości robota, bez ostatnich 0,5 m – tam stoi cel)
+  straightClear(R, P, radius = 0.12) {
+    const L = Math.hypot(P.x - R.x, P.z - R.z), ux = (P.x - R.x) / (L || 1), uz = (P.z - R.z) / (L || 1);
+    for (let s = 0.12; s < L - 0.5; s += this.res) for (let o = -radius; o <= radius + 1e-6; o += radius / 2) { const c = this.cell(R.x + ux * s - uz * o, R.z + uz * s + ux * o); if (c >= 0 && this.occ[c] > 35) return false; }
+    return true;
+  }
+  // trasa do osiągalnego miejsca najbliżej P (najwyżej 1 m od niego) albo null
+  route(R, P, { radius = 0.12, under = true } = {}) {
+    const q = this.reach(R, null, { radius, under }); if (!q) return null; let b = null;
+    for (let j = 1; j < q.W - 1; j++) for (let i = 1; i < q.W - 1; i++) { const k = j * q.W + i; if (!(q.g[k] < 9)) continue; const x = this.origin + (i + q.i0 + 0.5) * this.res, z = this.origin + (j + q.j0 + 0.5) * this.res, d = Math.hypot(x - P.x, z - P.z); if (d < 1 && (!b || d + 0.05 * q.g[k] < b.v)) b = { v: d + 0.05 * q.g[k], x, z, k }; }
+    return b ? { x: b.x, z: b.z, path: this.pathTo(q, b.k) } : null;
+  }
+  freeArea() { let n = 0; for (const v of this.occ) if (v < -5) n++; return n * this.res * this.res; }   // m² widzianej wolnej podłogi
+  // zapomnij większość mapy (po dłuższej jeździe odometria i tak się rozjeżdża)
+  forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed]) a.fill(0); this.lo.fill(9); this.labels = []; }
 
   // nazwa zasłony: najbliższy mebel z detekcji, inaczej „róg” (coś wysokiego) albo „przeszkoda”
   addLabel(pl, x, z, yaw) {   // kierunek z detekcji -> pierwsza rzecz na mapie w tym kierunku

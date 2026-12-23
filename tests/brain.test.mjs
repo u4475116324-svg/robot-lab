@@ -94,12 +94,12 @@ t("chodź: przeszkoda -> skręt w wolniejszą stronę", () => {
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.3 }], scan: { front: 0.3, leftFree: 0.5, rightFree: 2 } }, 100);
   assert.equal(r.move, "turnRight");
 });
-t("szukaj mnie: wolny obrót, pauza po 30°, znalezienie", () => {
+t("szukaj mnie: wolny obrót, pauza po ok. 38°, znalezienie", () => {
   const b = new Brain({ confirmHits: 1, useMind: false }); b.command("find", 0, 0);
   assert.equal(b.update({ dets: [], scan: free, yaw: 0 }, 100).move, "turnRightSlow");
-  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 600).move, "stop");    // 30° -> pauza
-  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 1500).move, "stop");   // pauza 1,2 s
-  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 1900).move, "turnRightSlow"); // po pauzie dalej
+  assert.equal(b.update({ dets: [], scan: free, yaw: -40 }, 600).move, "stop");    // 38° -> pauza
+  assert.equal(b.update({ dets: [], scan: free, yaw: -40 }, 1500).move, "stop");   // pauza 1,2 s
+  assert.equal(b.update({ dets: [], scan: free, yaw: -40 }, 1900).move, "turnRightSlow"); // po pauzie dalej
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: -0.1, h: 0.3 }], scan: free, yaw: -60 }, 1700).move, "forward");
 });
 t("goń kota: ignoruje ludzi, kot dogoniony", () => {
@@ -109,9 +109,9 @@ t("goń kota: ignoruje ludzi, kot dogoniony", () => {
   const r2 = b.update({ dets: [{ cls: CLS.cat, cx: 0.0, h: 0.5 }], scan: free }, 200);
   assert.equal(r2.say, "Mam cię, kocie!");
 });
-t("goń kota: limit 30 s", () => {
+t("goń kota: limit 5 minut (zwiedza pokoje)", () => {
   const b = new Brain(); b.command("chase", 0);
-  const r = b.update({ dets: [], scan: free }, 31000);
+  const r = b.update({ dets: [], scan: free }, 301000);
   assert.equal(r.say, "Kot uciekł.");
 });
 t("ręcznie: w lewo kończy się po 45°", () => {
@@ -212,12 +212,12 @@ t("szukaj mnie po mieszkaniu: sprawdza drugi pokój i znajduje", () => {
   assert.ok(says.some((s) => /Sprawdzę: sypialnia/.test(s)), says.join(" | "));
   assert.ok(says.includes("Jestem!"), says.join(" | "));
 });
-t("szukanie pyta VLM po obrocie i skręca tam, gdzie wskazał", () => {
+t("szukanie: najpierw jeździ i się rozgląda, dużego modelu pyta raz, na końcu", () => {
   const b = new Brain({ useMind: true }), pose = { x: 0, z: 0, heading: 0 };
   b.command("find", 0, 0);
   let asked = 0;
-  const { says } = simulate(b, pose, 400, { mind: () => { asked++; return { visible: true, direction: "left" }; } });
-  assert.ok(asked >= 1, "zapytał VLM");
+  const { says } = simulate(b, pose, 3000, { mind: () => { asked++; return { visible: true, direction: "left" }; } });
+  assert.equal(asked, 1, "pytań: " + asked);
   assert.ok(says.includes("Hmm… popatrzę uważniej."), says.join(" | "));
 });
 t("chowaj się z mapą: ucieka do innego pokoju", () => {
