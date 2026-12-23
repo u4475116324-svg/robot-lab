@@ -1,17 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.8";
-import { GridMap } from "./map.js?v=0.6.8";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.8";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.8";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.8";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.9";
+import { GridMap } from "./map.js?v=0.6.9";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.9";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.9";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.9";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.6.9";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.8";
+const VERSION = "0.6.9";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -310,14 +311,14 @@ function doCommand(intent, arg) {
 /* ---------- Pico przez Web Serial (na później) ---------- */
 let serialWriter = null, lastSerial = 0;
 async function connectPico() {
-  if (!("serial" in navigator)) { say("Ta przeglądarka nie ma Web Serial."); return; }
   try {
-    const port = await navigator.serial.requestPort();
-    await port.open({ baudRate: 115200 }); serialWriter = port.writable.getWriter();
+    const link = await openPicoLink(); serialWriter = link;
     // restart programu na Pico (Ctrl+C, Ctrl+D) – na wypadek, gdyby po Thonny został tryb poleceń
-    await serialWriter.write(new Uint8Array([3])); await sleep(150); await serialWriter.write(new Uint8Array([4]));
-    $("#picoState").textContent = "Pico: połączone"; log("pico", { state: "connected" });
-  } catch (e) { $("#picoState").textContent = "Pico: " + e.message; }
+    await link.write(new Uint8Array([3])); await sleep(150); await link.write(new Uint8Array([4]));
+    link.onDisconnect(() => { serialWriter = null; $("#picoState").textContent = "Pico: odłączone"; log("pico", { state: "disconnected" }); });
+    link.readLoop(() => {}).catch(() => {});   // odbieramy odpowiedzi (inaczej bufor USB mógłby się zapchać)
+    $("#picoState").textContent = `Pico: połączone (${link.kind === "usb" ? "USB" : "port"})`; log("pico", { state: "connected", kind: link.kind });
+  } catch (e) { $("#picoState").textContent = "Pico: " + e.message; log("pico", { state: "error", err: e.message }); }
 }
 function sendMotors(move, motors = null) {
   if (!serialWriter) return;
