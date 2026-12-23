@@ -174,7 +174,8 @@
 <section>
   <p id="sensorWarn" class="noar" hidden style="background:#3a2a10;border:1px solid #ff9f1c;border-radius:8px;padding:8px;font-size:14px;margin:6px 0">
     ⚠ Chrome nie daje dostępu do czujnika obrotu, więc robot nie wie, o ile się obrócił (np. przy „szukaj mnie” kręci się za długo).
-    Zezwól: kłódka obok adresu strony → <b>Uprawnienia</b> → <b>Czujniki ruchu</b> → Zezwól, potem odśwież stronę.
+    Zezwól w Chrome: <b>⋮ → Ustawienia → Ustawienia witryn → Czujniki ruchu</b> – włącz dostęp (i sprawdź, czy ta strona nie jest na liście „Zablokowane”), potem odśwież stronę.
+    W trybie <b>🎮 ARCore bez mapy</b> czujnik nie jest potrzebny – obroty liczy ARCore.
     Do tego czasu obrót jest liczony z czasu (ustawienie „szybkość obrotu”).</p>
   <button id="btnMic">🎤 Powiedz komendę</button>
   <button id="btnVoice" title="Mowa robota – do testów; kocie dźwięki działają zawsze">🔇 Mowa: wył.</button>
@@ -283,6 +284,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.7.1"></script>
+<script type="module" src="js/app.js?v=0.7.2"></script>
 </body>
 </html>

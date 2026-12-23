@@ -184,7 +184,7 @@ export class Brain {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
     this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
-    this.legs = 0; this.mindDir = 0; this.final = null;
+    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0;
   }
 
   // Komenda głosowa. Zwraca zdanie robota.
@@ -267,20 +267,29 @@ export class Brain {
         const nearDist = this.state === "chase" ? cfg.catNearDist : cfg.personNearDist;
         const done = this.state === "chase" ? "Mam cię, kocie!" : "Jestem!";
         const pose = inp.pose;
+        // „blisko” z obrazu: ramka wysoka ORAZ jej dół (stopy, łapy) sięga dolnej krawędzi kadru.
+        // Sama wysokość ramki myliła: z dołu, z kamerą lekko w górę, stojący człowiek wypełnia kadr już z ok. 1,5 m.
+        const isNear = (v, k = 1) => v.h >= near * k && (v.bot == null || v.bot >= (this.state === "chase" ? 0.9 : 0.94) - (1 - k) * 0.3);
+        // pierwsze trafienie detekcji podczas szukania: od razu stop i przyjrzyj się (do 1,5 s), zamiast obracać się dalej
+        if (!visible && cand && !(this.ignoreUntil > now)) {
+          if (!this.holdT) this.holdT = now;
+          if (now - this.holdT < 1500) { this.detail = "chyba coś widzę"; return out("stop"); }
+          this.ignoreUntil = now + 3000; this.holdT = 0;   // nie potwierdziło się (np. poduszka) – szukamy dalej
+        } else if (!cand || visible) this.holdT = 0;
         if (visible && pose && visible.w) {
           // znamy położenie celu w pokoju: kierujemy się według pozycji ARCore (co klatkę), nie tylko według ramki
           this.sub = "approach";
           const r = this.steerTo(visible.w, ctx, 1.0);
-          if (r.dist <= nearDist || visible.h >= near) return out("stop", done, true);
+          if (r.dist <= nearDist || (visible.dist == null && isNear(visible))) return out("stop", done, true);
           if (ctx.blocked && Math.abs(r.err) < 0.5) return r.dist < nearDist * 1.6 ? out("stop", done, true) : out(ctx.freerTurn());
           return out(r.move);
         }
         if (visible) {
           this.sub = "approach";
-          if (visible.h >= near) return out("stop", done, true);
+          if (isNear(visible)) return out("stop", done, true);
           const err = visible.cx;
           if (Math.abs(err) > 0.35) return out(err < 0 ? "turnLeft" : "turnRight");
-          if (ctx.blocked) return visible.h >= near * 0.7 ? out("stop", done, true) : out(ctx.freerTurn());
+          if (ctx.blocked) return isNear(visible, 0.7) ? out("stop", done, true) : out(ctx.freerTurn());
           if (Math.abs(err) > 0.12) return out(err < 0 ? "forwardLeft" : "forwardRight");
           return out(ctx.slowZone ? "slow" : "forward");
         }

@@ -1,18 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.1";
-import { GridMap } from "./map.js?v=0.7.1";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.1";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.7.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.2";
+import { GridMap } from "./map.js?v=0.7.2";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.2";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.2";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.2";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.7.2";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.7.1";
+const VERSION = "0.7.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -366,7 +366,8 @@ async function detect(model, img) {
   }
   return model.predict(img, opts);
 }
-const toDets = (boxes, W, H) => boxes.map((b) => ({ cls: b.cls, id: b.id, conf: b.conf, cx: ((b.x1 + b.x2) / 2 / W) * 2 - 1, h: (b.y2 - b.y1) / H }));
+// cx: środek w poziomie (-1 lewo … 1 prawo), h: wysokość ramki, bot: dół ramki (1 = dolna krawędź obrazu – stopy „pod” kadrem = blisko)
+const toDets = (boxes, W, H) => boxes.map((b) => ({ cls: b.cls, id: b.id, conf: b.conf, cx: ((b.x1 + b.x2) / 2 / W) * 2 - 1, h: (b.y2 - b.y1) / H, bot: b.y2 / H }));
 
 /* ---------- wspólny krok decyzji ---------- */
 let lastDets = [], lastBoxes = [], srcW = 1, srcH = 1, lastScan = null, lastScanAt = 0, lastPose = null;
@@ -398,7 +399,7 @@ function decide(now) {
   cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
     state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
-    dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
+    dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null, d.bot != null ? +d.bot.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
     ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),

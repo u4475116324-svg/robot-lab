@@ -471,5 +471,28 @@ t("mapa z zabawy: przeszkody bledną, wolna podłoga zostaje", () => {
   assert.ok(m.occ[m.cell(1, 1)] < 45 && m.occ[m.cell(1, 1)] > 0, "przeszkoda zbladła: " + m.occ[m.cell(1, 1)]);
   assert.equal(m.occ[m.cell(0, 0)], -100);
 });
+t("szukanie: pierwsze trafienie = stop i potwierdzenie, potem jazda do człowieka", () => {
+  const b = new Brain({ useMind: false }); b.command("find", 0, 0);
+  let r = b.update({ dets: [], scan: free, yaw: 0 }, 100);
+  assert.match(r.move, /turn/, "rozgląda się");
+  const p = { cls: CLS.person, cx: 0.5, h: 0.4, bot: 0.8 };
+  r = b.update({ dets: [p], scan: free, yaw: 10 }, 300); assert.equal(r.move, "stop", "pierwsze trafienie – stop");
+  r = b.update({ dets: [p], scan: free, yaw: 10 }, 450); r = b.update({ dets: [p], scan: free, yaw: 10 }, 600);
+  assert.equal(r.sub, "approach"); assert.equal(r.move, "turnRight", "potwierdzone – obraca się do celu");
+});
+t("szukanie: fałszywe trafienie (raz) – po 1,5 s szuka dalej", () => {
+  const b = new Brain({ useMind: false }); b.command("find", 0, 0);
+  b.update({ dets: [], scan: free, yaw: 0 }, 100);
+  let r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.3, bot: 0.7 }], scan: free, yaw: 0 }, 200); assert.equal(r.move, "stop");
+  for (let t = 300; t < 1700; t += 100) r = b.update({ dets: t < 600 ? [] : [], scan: free, yaw: 0 }, t);
+  assert.notEqual(r.sub, "approach");
+});
+t("blisko = wysoka ramka i stopy przy dolnej krawędzi kadru", () => {
+  const b = new Brain({ useMind: false, confirmHits: 1 }); b.command("come", 0, 0);
+  let r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.9, bot: 0.8 }], scan: free, yaw: 0 }, 100);
+  assert.notEqual(r.say, "Jestem!", "stopy jeszcze w kadrze – dalej niż ~0,5 m"); assert.match(r.move, /forward|slow/);
+  r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.95, bot: 0.99 }], scan: free, yaw: 0 }, 200);
+  assert.equal(r.say, "Jestem!");
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);
