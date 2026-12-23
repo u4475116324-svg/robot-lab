@@ -55,14 +55,56 @@
   /* mordka kota */
   #face { position: fixed; inset: 0; z-index: 9999; background: #000; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
   #face[hidden] { display: none; }
-  #face svg { width: min(80vw, 60vh); height: auto; }
+  #face svg { width: min(80vw, 60vh); height: auto; overflow: visible; }
+  #faceHead { transform-box: fill-box; transform-origin: 50% 60%; transition: transform .3s; }
   #faceEyes { transition: transform .25s ease-out; }
-  #faceEyes circle { fill: #e9f3ff; transform-box: fill-box; transform-origin: center; transition: transform .08s; }
-  #faceEyes.blink circle { transform: scaleY(0.08); }
-  #face.seen #faceEyes circle { transform: scale(1.25); }
-  #face.seen #faceEyes.blink circle { transform: scale(1.25, 0.08); }
-  #face.sleepy #faceEyes circle { transform: scaleY(0.15); }
+  #face .dot { fill: #e9f3ff; transform-box: fill-box; transform-origin: center; transition: transform .12s; }
+  #face .arc, #face .line, #face .brow { fill: none; stroke: #e9f3ff; stroke-width: 7; stroke-linecap: round; }
+  #face .heart { fill: #ff6fa5; font: 700 46px sans-serif; }
   #face .mouth { fill: none; stroke: #e9f3ff; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+  #face .zzz, #face .qmark { fill: #9fb6d0; font: 700 30px sans-serif; }
+  /* domyślnie: kropki-oczy i „ω”; reszta ukryta */
+  #face .arc, #face .line, #face .heart, #face .brow, #face .m-o, #face .m-sad, #face .m-smile, #face .zzz, #face .qmark { display: none; }
+  #faceEyes.blink .dot { transform: scaleY(0.08); }
+  #face.seen .dot { transform: scale(1.25); }
+  #face.seen #faceEyes.blink .dot { transform: scale(1.25, 0.08); }
+  #face.sleepy .dot { transform: scaleY(0.15); }
+  /* nastroje */
+  #face.mood-happy .dot, #face.mood-love .dot, #face.mood-sleep .dot { display: none; }
+  #face.mood-happy .arc { display: inline; }
+  #face.mood-happy .m-cat, #face.mood-love .m-cat { display: none; }
+  #face.mood-happy .m-smile, #face.mood-love .m-smile { display: inline; }
+  #face.mood-love .heart { display: inline; animation: beat .6s infinite; transform-box: fill-box; transform-origin: center; }
+  #face.mood-sleep .line, #face.mood-sleep .zzz { display: inline; }
+  #face.mood-sleep .zzz { animation: zzz 2.4s infinite; }
+  #face.mood-sleep .zzz.z2 { animation-delay: .8s; } #face.mood-sleep .zzz.z3 { animation-delay: 1.6s; }
+  #face.mood-confused .eye.r .dot { transform: scale(.6); }
+  #face.mood-confused .qmark { display: inline; animation: bob 1s infinite; }
+  #face.mood-confused #faceHead { animation: tilt 1.2s ease-in-out; transform: rotate(-9deg); }
+  #face.mood-surprised .dot { transform: scale(1.5); }
+  #face.mood-surprised .m-cat { display: none; } #face.mood-surprised .m-o { display: inline; }
+  #face.mood-sad .dot { transform: translateY(8px) scale(.9); }
+  #face.mood-sad .brow.sad { display: inline; }
+  #face.mood-sad .m-cat { display: none; } #face.mood-sad .m-sad { display: inline; }
+  #face.mood-angry .dot { transform: scaleY(.55); }
+  #face.mood-angry .brow.angry { display: inline; }
+  #face.mood-angry #faceHead { animation: shake .12s 6; }
+  #face.mood-dance #faceHead { animation: dance .7s ease-in-out infinite; }
+  @keyframes beat { 50% { transform: scale(1.2); } }
+  @keyframes zzz { 0% { opacity: 0; transform: translate(0, 10px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(14px, -26px); } }
+  @keyframes bob { 50% { transform: translateY(-6px); } }
+  @keyframes tilt { 0% { transform: rotate(0); } 40% { transform: rotate(-12deg); } 70% { transform: rotate(-6deg); } 100% { transform: rotate(-9deg); } }
+  @keyframes shake { 50% { transform: translateX(-6px); } }
+  @keyframes dance { 0%, 100% { transform: rotate(-10deg) translateY(0); } 50% { transform: rotate(10deg) translateY(-10px); } }
+  #face .ear { fill: none; stroke: #e9f3ff; stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; transform-box: fill-box; transition: transform .25s; }
+  #face .ear.l { transform-origin: 100% 100%; } #face .ear.r { transform-origin: 0% 100%; }
+  #face .ear.twitch.l { animation: twl .35s; } #face .ear.twitch.r { animation: twr .35s; }
+  #face.mood-sad .ear.l, #face.mood-sleep .ear.l { transform: rotate(-28deg); } #face.mood-sad .ear.r, #face.mood-sleep .ear.r { transform: rotate(28deg); }
+  #face.mood-angry .ear.l { transform: rotate(-32deg) scaleY(.75); } #face.mood-angry .ear.r { transform: rotate(32deg) scaleY(.75); }
+  #face.mood-surprised .ear.l, #face.mood-happy .ear.l, #face.mood-love .ear.l { transform: rotate(6deg) scaleY(1.08); }
+  #face.mood-surprised .ear.r, #face.mood-happy .ear.r, #face.mood-love .ear.r { transform: rotate(-6deg) scaleY(1.08); }
+  #face.mood-confused .ear.r { transform: rotate(25deg); }
+  @keyframes twl { 50% { transform: rotate(-18deg); } } @keyframes twr { 50% { transform: rotate(18deg); } }
   #faceHint { position: absolute; bottom: 24px; color: #555; font-size: 14px; transition: opacity 1s; }
   html.face #ui > :not(#face) { visibility: hidden; }
 </style>
@@ -70,12 +112,28 @@
 <body>
 <div id="ui">
 <div id="face" hidden>
-  <svg viewBox="0 0 300 200" aria-label="mordka kota">
-    <g id="faceEyes"><circle cx="95" cy="80" r="16"/><circle cx="205" cy="80" r="16"/></g>
-    <!-- „ω” – trójka na boku -->
-    <path class="mouth" d="M118 128 q16 22 32 0 q16 22 32 0"/>
+  <svg viewBox="0 -10 300 230" aria-label="mordka kota">
+    <g id="faceHead">
+      <!-- uszy: proste trójkąty; drgają co jakiś czas, opadają przy smutku, kładą się przy złości -->
+      <path class="ear l" d="M62 62 L78 4 L122 40"/>
+      <path class="ear r" d="M238 62 L222 4 L178 40"/>
+      <path class="brow sad" d="M72 52 L116 40"/><path class="brow sad" d="M228 52 L184 40"/>
+      <path class="brow angry" d="M72 40 L116 56"/><path class="brow angry" d="M228 40 L184 56"/>
+      <g id="faceEyes">
+        <g class="eye l"><circle class="dot" cx="95" cy="85" r="16"/><path class="arc" d="M76 92 Q95 64 114 92"/><path class="line" d="M77 88 H113"/><text class="heart" x="95" y="101" text-anchor="middle">♥</text></g>
+        <g class="eye r"><circle class="dot" cx="205" cy="85" r="16"/><path class="arc" d="M186 92 Q205 64 224 92"/><path class="line" d="M187 88 H223"/><text class="heart" x="205" y="101" text-anchor="middle">♥</text></g>
+      </g>
+      <!-- usta: „ω” (trójka na boku), uśmiech, „o”, smutek -->
+      <path class="mouth m-cat" d="M118 133 q16 22 32 0 q16 22 32 0"/>
+      <path class="mouth m-smile" d="M112 130 q38 36 76 0"/>
+      <circle class="mouth m-o" cx="150" cy="145" r="12"/>
+      <path class="mouth m-sad" d="M120 156 q30 -24 60 0"/>
+      <text class="zzz" x="236" y="58">z</text><text class="zzz z2" x="250" y="40" style="font-size:24px">z</text><text class="zzz z3" x="262" y="24" style="font-size:18px">z</text>
+      <text class="qmark" x="244" y="56">?</text>
+    </g>
   </svg>
   <div id="faceHint">dotknij dwa razy, żeby wrócić · albo powiedz „pokaż ekran”</div>
+</div>
 </div>
 <header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./" class="noar">menu</a></header>
 <div id="errBox" hidden style="margin:8px 10px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
@@ -175,6 +233,7 @@
       <label>Segmentacja – rozmiar obrazu <select id="set-segSize"><option value="256">256 (szybciej)</option><option value="320">320</option><option value="384">384 (dokładniej)</option></select></label>
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
+      <label>Imię robota (odpowiada na nie i na „robot”, „kotek”) <input type="text" id="set-robotName"></label>
       <label>Słuchanie ciągłe: maks. słów w komendzie <input type="number" id="set-maxWords" step="1" min="2" max="12"></label>
     </div>
     <div class="dim" style="margin-top:6px">Zmiana modelu albo kamery działa po ponownym starcie.</div>
@@ -212,6 +271,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.6.6"></script>
+<script type="module" src="js/app.js?v=0.6.7"></script>
 </body>
 </html>

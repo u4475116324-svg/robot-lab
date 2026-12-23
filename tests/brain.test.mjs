@@ -12,7 +12,7 @@ t("komendy po polsku", () => {
     "Chodź do mnie": "come", "chodz tu": "come", "idź szukaj kota": "chase", "Goń kota!": "chase",
     "szukaj mnie": "find", "gdzie jesteś": "where", "co widzisz?": "look", "Chowaj się": "hide", "schowaj sie": "hide",
     "STOP": "stop", "stój": "stop", "jedź prosto": "forward", "w lewo": "left", "skręć w prawo": "right",
-    "do tyłu": "back", "obróć się": "turn", "stój, kot!": "stop", "dzień dobry": null,
+    "do tyłu": "back", "obróć się": "turn", "stój, kot!": "stop", "dzień dobry": "greet", "jak tam pogoda": null,
   };
   for (const [txt, want] of Object.entries(cases)) assert.equal(parseIntent(txt), want, txt);
 });

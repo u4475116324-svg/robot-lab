@@ -1,16 +1,17 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.6";
-import { GridMap } from "./map.js?v=0.6.6";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.6";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.6";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.7";
+import { GridMap } from "./map.js?v=0.6.7";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.7";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.7";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.7";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.6";
+const VERSION = "0.6.7";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -32,7 +33,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
+  arDepthModel: false, maxWords: 5, robotName: "Robik", navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -44,7 +45,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -172,7 +173,13 @@ function startListening(cont = false) {
     }
     $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}` : " (nie rozumiem)");
     log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, conf: +(res[0].confidence || 0).toFixed(2) });
-    if (cmd) doCommand(cmd.intent, cmd.arg); else if (!continuous) say("Nie rozumiem.");
+    if (cmd) doCommand(cmd.intent, cmd.arg);
+    else {
+      // nie zrozumiał: reaguje tylko, gdy mówiono do niego (przycisk mikrofonu albo imię / „robot” / „kotek”)
+      const name = (settings.robotName || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const n = heard.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (!continuous || /robot|kotek|kici/.test(n) || (name && n.includes(name))) reactConfused(n.trim() === name || /^(robot|kotek|kici\S*)$/.test(n.trim()));
+    }
   };
   rec.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") log("sr-error", { err: e.error }); };
   rec.onend = () => { listening = false; updateMicUi(); if (continuous) setTimeout(() => startListening(true), 250); };
@@ -254,7 +261,11 @@ function doCommand(intent, arg) {
   log("command", { intent, arg });
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (intent === "face") { showFace(true); return; }
-  if (intent === "screen") { showFace(false); return say("Jestem."); }
+  if (intent === "screen") {
+    if (sleeping) { sleeping = false; setMood("happy", 2500); chirp(); return say("Dzień dobry!"); }
+    showFace(false); return say("Jestem.");
+  }
+  if (fun(intent)) return;
   if (handMode && !["remember", "stop", "where"].includes(intent)) return say("Teraz tylko mapuję. Powiedz na przykład: tu jest kuchnia.");
   const now = performance.now(), pose = currentPose();
   switch (intent) {
@@ -346,6 +357,11 @@ function decide(now) {
   if (brain.checkReq) { pendingCheck = brain.checkReq; brain.checkReq = null; }
   showMove(res.move, res.state, res.sub, res.detail);
   if (faceOn) faceUpdate(res);
+  if (res.say) {
+    if (/Jestem!|Jestem:|Mam cię|Już wiem/.test(res.say)) setMood("happy", 2500);
+    else if (/Znalazłeś mnie/.test(res.say)) { setMood("surprised", 1200); later(1200, () => setMood("happy", 2000)); }
+    else if (/Utknąłem|Nie znam drogi|Nie mogę|zgubiłem/i.test(res.say)) setMood("confused", 3000);
+  }
   cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
     state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
@@ -501,10 +517,69 @@ function startPathCheck(f, req) {
     log("path-check", { free: +r.free.toFixed(2), why: r.why, nSeg: r.nSeg, nDepth: r.nDepth, scale: scale && +scale.toFixed(2), ms: Math.round(performance.now() - t0) });
   })().catch((e) => { log("path-check-error", { err: e.message }); brain.setPathCheck({ id: req.id, free: 0.6, why: "error" }); }).finally(() => { checkBusy = false; });
 }
+/* ---------- zabawa: dźwięki, miny, sztuczki ---------- */
+let sleeping = false, missN = 0;
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const sayText = (t) => { $("#sayLine").textContent = "🐱 " + t; log("say", { text: t, sound: true }); };   // bez czytania na głos (jest dźwięk)
+const later = (ms, f) => setTimeout(f, ms);
+const JOKES = [
+  "Wiesz, dlaczego jestem taki szybki? Bo baterie jem na śniadanie!",
+  "Kot mówi miau, pies mówi hau, a robot mówi… bip bip!",
+  "Co robi robot w łóżku? Ładuje się!",
+  "Raz próbowałem złapać własny ogon. Okazało się, że to kabel!",
+  "Mówią, że koty mają dziewięć żyć. Ja mam cztery baterie. Też nieźle!",
+  "Dlaczego robot nie lubi kąpieli? Bo woda i prąd to nie są przyjaciele!",
+  "Mój ulubiony taniec? Robo-boogie! Bzz, bzz!",
+  "Jak nazywa się robot, który dużo śpi? Drzemkobot!",
+];
+function trick(name) { if (running || arRunning) brain.command(name, performance.now(), sensors.yaw); }
+// zwraca true, jeśli to była komenda zabawowa
+function fun(intent) {
+  const name = settings.robotName || "Robik";
+  switch (intent) {
+    case "greet": chirp(); setMood("happy", 2500); trick("greet"); later(500, () => say(pick(["Cześć! Miau!", "Hej, hej!", `Cześć, tu ${name}!`]))); return true;
+    case "dance": beep(); setMood("dance", 4500); trick("dance"); say("Patrz, tańczę!"); return true;
+    case "spin": setMood("happy", 3000); trick("spin"); say("Wiiii!"); return true;
+    case "trick": return fun(pick(["dance", "spin", "meow", "greet"]));
+    case "meow": meow({ pitch: 0.9 + Math.random() * 0.3 }); setMood("happy", 1500); sayText("Miau!"); return true;
+    case "purr": purr(); setMood("love", 2500); sayText("Mrrrrr…"); return true;
+    case "growl": growl(0.9); setMood("angry", 1500); trick("wiggle"); sayText("Grrrr!"); later(1600, () => { chirp(); setMood("happy", 1500); sayText("Żartowałem! Mrr."); }); return true;
+    case "praise": purr(1.4); setMood("love", 3000); later(1400, () => say(pick(["Mrrr, dziękuję!", "Jej! Jestem dobrym kotkiem!", "Miło mi!"]))); return true;
+    case "scold": meow({ sad: true, pitch: 0.85, len: 0.9 }); setMood("sad", 3500); later(1000, () => say("Przepraszam…")); return true;
+    case "joke": beep(); setMood("happy", 4000); later(400, () => say(pick(JOKES))); return true;
+    case "name": chirp(); setMood("happy", 2000); later(400, () => say(`Jestem ${name}, robo-kot! Miau!`)); return true;
+    case "help": say("Umiem: chodź, szukaj mnie, goń kota, chowaj się, jedź do kuchni, zatańcz, zakręć się, miau, opowiedz żart, pokaż mordkę i stop."); return true;
+    case "sleep":
+      brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop");
+      showFace(true); sleeping = true; setMood("sleep", 0); purr(1.2); sayText("Dobranoc… mrr."); return true;
+  }
+  return false;
+}
+// nie zrozumiał: miauknięcie, przechylona głowa albo krótkie warknięcie (dla żartu); co trzeci raz podpowiedź
+function reactConfused(onlyName) {
+  if (onlyName) { chirp(); setMood("surprised", 1500); sayText("Mrrr? Słucham!"); return; }
+  missN++;
+  const r = Math.random();
+  if (r < 0.5) { meow({ pitch: 1.1 }); setMood("confused", 2500); trick("wiggle"); sayText("Miau? Nie rozumiem."); }
+  else if (r < 0.85) { chirp(); setMood("confused", 2500); trick("tilt"); sayText("Mrrr?"); }
+  else { growl(0.6); setMood("angry", 900); later(900, () => { chirp(); setMood("confused", 1800); sayText("Grr… żartowałem. Co mówiłeś?"); }); }
+  if (missN % 3 === 0) later(1500, () => say("Powiedz na przykład: chodź, szukaj mnie albo zatańcz."));
+}
+// mina na mordce: happy, love, sleep, confused, surprised, sad, angry, dance; ms = 0 – na stałe
+let moodTimer = null;
+function setMood(mood, ms) {
+  const f = $("#face"); f.className = f.className.replace(/\bmood-\S+/g, "").trim();
+  if (mood) f.classList.add("mood-" + mood);
+  clearTimeout(moodTimer);
+  if (ms > 0) moodTimer = setTimeout(() => setMood(sleeping ? "sleep" : null, 0), ms);
+  if (!faceOn && mood) { const E = { happy: "😸", love: "😻", sleep: "😴", confused: "🙀", surprised: "😮", sad: "😿", angry: "😾", dance: "💃" }; if (E[mood]) $("#heard").textContent = E[mood] + " " + $("#heard").textContent.replace(/^\S+ (?=„)/, ""); }
+}
+
 /* ---------- mordka kota: czarny ekran (AMOLED prawie nie świeci), dwie kropki-oczy i „ω” ---------- */
 let faceOn = false, faceLook = 0, faceLookT = 0, blinkTimer = null;
 function showFace(on) {
   faceOn = on; $("#face").hidden = !on; document.documentElement.classList.toggle("face", on);
+  if (!on) { sleeping = false; setMood(null, 0); }
   log("face", { on });
   if (on) {
     navigator.wakeLock?.request("screen").then((w) => { if (!wakeLock) wakeLock = w; }).catch(() => {});
@@ -517,6 +592,9 @@ function scheduleBlink() {
   blinkTimer = setTimeout(() => {
     if (!faceOn) return;
     const eyes = $("#faceEyes"); eyes.classList.add("blink"); setTimeout(() => eyes.classList.remove("blink"), 160);
+    if (Math.random() < 0.35) {   // czasem drgnie jedno ucho
+      const ear = $(Math.random() < 0.5 ? "#face .ear.l" : "#face .ear.r"); ear.classList.add("twitch"); setTimeout(() => ear.classList.remove("twitch"), 400);
+    }
     if (Math.random() < 0.25) setTimeout(() => { eyes.classList.add("blink"); setTimeout(() => eyes.classList.remove("blink"), 140); }, 320);   // czasem podwójne mrugnięcie
     scheduleBlink();
   }, 2500 + Math.random() * 3500);
@@ -831,6 +909,7 @@ $("#btnUndoMap").onclick = () => {
   map.occ.set(snap.occ); map.trail.length = Math.min(map.trail.length, snap.trailN); snaps = snaps.filter((q) => q.t <= snap.t);
   saveMap(); log("map-undo", {}); say("Cofnąłem mapę o kilka sekund.");
 };
+document.addEventListener("pointerdown", unlockAudio, { once: true });
 $("#btnFace").onclick = () => showFace(true);
 $("#face").addEventListener("dblclick", () => showFace(false));
 { let lastTap = 0; $("#face").addEventListener("touchend", (e) => { const t = performance.now(); if (t - lastTap < 350) { e.preventDefault(); showFace(false); } lastTap = t; }); }

@@ -31,6 +31,20 @@ export function parseCommand(text) {
   // ekran: mordka kota (przed „kot”, bo „tryb kota” to nie gonienie)
   if (/(mordk|minke|minka|buzk|wygas|zgas|wylacz ekran|tryb kota|spij ekran)/.test(n)) return { intent: "face" };
   if (/(pokaz ekran|wlacz ekran|obudz|zapal ekran)/.test(n)) return { intent: "screen" };
+  // zabawa i rozmowa (przed „kot”: „dobry kotek”, „zły kot” to nie gonienie)
+  if (/(co umiesz|co potrafisz|jakie komendy|\bpomoc\b)/.test(n)) return { intent: "help" };
+  if (/(jak sie nazywasz|jak masz na imie|kim jestes|twoje imie)/.test(n)) return { intent: "name" };
+  if (/(zatancz|tancz|taniec|potancz)/.test(n)) return { intent: "dance" };
+  if (/(zakrec sie|krec sie|w kolko|baczek)/.test(n)) return { intent: "spin" };
+  if (/(sztuczk)/.test(n)) return { intent: "trick" };
+  if (/(miau|zamiaucz|pomiaucz)/.test(n)) return { intent: "meow" };
+  if (/(mrucz|zamrucz)/.test(n)) return { intent: "purr" };
+  if (/(warcz|zawarcz|groznie|zly kot)/.test(n)) return { intent: "growl" };
+  if (/(brawo|dobry robot|dobry kotek|dobry kot|grzeczny|super robot|kocham cie|dobra robota|madry)/.test(n)) return { intent: "praise" };
+  if (/(nie wolno|zly robot|niegrzeczny|\bfuj\b)/.test(n)) return { intent: "scold" };
+  if (/(zart|smiesznego|rozsmiesz)/.test(n)) return { intent: "joke" };
+  if (/\b(spij|idz spac|dobranoc|spac)\b/.test(n)) return { intent: "sleep" };
+  if (/\b(czesc|hej|siema|dzien dobry|witaj|przywitaj)\b/.test(n)) return { intent: "greet" };
   if (/\bkot/.test(n)) return { intent: "chase" };
   if (/(co widzisz|co tam jest|co jest przed|rozejrzyj|popatrz|opisz)/.test(n)) return { intent: "look" };
   if (/(gdzie jestes|gdzie teraz jestes)/.test(n)) return { intent: "where" };
@@ -109,11 +123,19 @@ export const MOVES = {
 };
 export const STATE_NAMES = {
   idle: "czekam", come: "jadę do ciebie", find: "szukam cię", chase: "gonię kota",
-  hide: "chowam się", hidden: "schowany", manual: "ruch ręczny", goto: "jadę do miejsca",
+  hide: "chowam się", hidden: "schowany", trick: "sztuczka", manual: "ruch ręczny", goto: "jadę do miejsca",
 };
 
 /* ------------------------- zachowania ------------------------- */
 
+// sztuczki: krótkie ruchy w miejscu (ruch, ms); „forward” tylko gdy z przodu wolno
+export const TRICKS = {
+  dance:  [["turnLeft", 350], ["turnRight", 350], ["turnLeft", 350], ["turnRight", 350], ["back", 300], ["forward", 300], ["turnLeft", 1200], ["stop", 200]],
+  spin:   [["turnLeft", 2600], ["stop", 200]],
+  wiggle: [["turnLeft", 220], ["turnRight", 440], ["turnLeft", 220], ["stop", 100]],
+  greet:  [["turnLeft", 200], ["turnRight", 400], ["turnLeft", 200], ["back", 200], ["forward", 200], ["stop", 100]],
+  tilt:   [["turnRight", 180], ["stop", 400], ["turnLeft", 180], ["stop", 100]],
+};
 const SEEN_MS = 800, SEARCH_STEP = 45, SEARCH_PAUSE = 900, MIND_TIMEOUT = 45000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -148,9 +170,12 @@ export class Brain {
       case "left": return go("manual", "left", "W lewo.");
       case "right": return go("manual", "right", "W prawo.");
       case "turn": return go("manual", "turn", "Obracam się.");
+      case "dance": case "spin": case "wiggle": case "greet": case "tilt": this.startTrick(intent, now, yaw); return null;
       default: return null;
     }
   }
+
+  startTrick(name, now, yaw = 0) { this.reset("trick", now, yaw); this.seq = (TRICKS[name] || TRICKS.wiggle).map((x) => x.slice()); this.seqI = 0; this.seqT = now; }
 
   // Jazda do miejsca z mapy. opts: { arriveSay, finalState }
   goto(place, now, yaw = 0, opts = {}) {
@@ -243,6 +268,12 @@ export class Brain {
         if (r === "arrived") return out("stop", this.final.say, true);
         if (r === "noPath") return out("stop", "Nie znam drogi.", true);
         return out(r);
+      }
+      case "trick": {
+        while (this.seq && this.seqI < this.seq.length && now - this.seqT >= this.seq[this.seqI][1]) { this.seqT += this.seq[this.seqI][1]; this.seqI++; }
+        if (!this.seq || this.seqI >= this.seq.length) return out("stop", null, true);
+        const m = this.seq[this.seqI][0];
+        return out(m === "forward" && ctx.slowZone ? "stop" : m);
       }
       case "manual": {
         const el = now - this.phaseT, turned = Math.abs(yaw - this.yawStart);
