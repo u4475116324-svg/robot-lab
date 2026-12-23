@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.5";
-import { GridMap } from "./map.js?v=0.6.5";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.5";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.5";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.6";
+import { GridMap } from "./map.js?v=0.6.6";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.6";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.6";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.5";
+const VERSION = "0.6.6";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -32,7 +32,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, pathCheck: true, segSize: "256", robotHeightCm: 25,
+  arDepthModel: false, maxWords: 5, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -44,7 +44,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -63,7 +63,7 @@ function brainConfig() {
     tiltDeg: settings.tiltAuto && sensors.tiltDeg != null ? sensors.tiltDeg : settings.tiltDeg,
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
-    confirmHits: settings.confirmHits, useMind: settings.useMind,
+    confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode,
   };
 }
 const brain = new Brain(brainConfig());
@@ -140,6 +140,8 @@ function say(text) { if (!text) return; $("#sayLine").textContent = "🤖 " + te
 const sayDetail = (d) => !d ? "" : d.endsWith("°") ? ` ${parseInt(d)} stopni` : ` ${d.replace(" m", "")} metra`;
 function cue(move, state, detail) {
   const m = MOVES[move]; if (!m || !settings.cues) return;
+  // jazda ciągła zmienia ruch co chwilę – głosem tylko obroty i stop, bez „prosto / lekko w lewo”
+  if (settings.navMode === "continuous" && /^(forward|slow)/.test(move)) return;
   // w spoczynku robot milczy, a „stop” mówi tylko raz – inaczej co 4 s zagłuszał komendy (log: „echo”)
   if (state === "idle" || (move === "stop" && lastCue === m.cue)) { if (move === "stop") lastCue = m.cue; return; }
   const now = performance.now();
@@ -296,10 +298,10 @@ async function connectPico() {
     $("#picoState").textContent = "Pico: połączone"; log("pico", { state: "connected" });
   } catch (e) { $("#picoState").textContent = "Pico: " + e.message; }
 }
-function sendMotors(move) {
+function sendMotors(move, motors = null) {
   if (!serialWriter) return;
   const now = performance.now(); if (now - lastSerial < 50) return; lastSerial = now;
-  const m = MOVES[move] || MOVES.stop;
+  const m = motors || MOVES[move] || MOVES.stop;   // jazda ciągła podaje dokładne moce kół
   serialWriter.write(new TextEncoder().encode(`M ${Math.round(m.l * 100)} ${Math.round(m.r * 100)}\n`)).catch(() => {});
 }
 
@@ -344,7 +346,7 @@ function decide(now) {
   if (brain.checkReq) { pendingCheck = brain.checkReq; brain.checkReq = null; }
   showMove(res.move, res.state, res.sub, res.detail);
   if (faceOn) faceUpdate(res);
-  cue(res.move, res.state, res.detail); sendMotors(res.move);
+  cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
     state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),

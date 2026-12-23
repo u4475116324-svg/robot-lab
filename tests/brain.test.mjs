@@ -391,5 +391,67 @@ t("komendy mordki kota", () => {
   assert.equal(parseIntent("pokaż mordkę"), "face"); assert.equal(parseIntent("tryb kota"), "face"); assert.equal(parseIntent("wygaś ekran"), "face");
   assert.equal(parseIntent("pokaż ekran"), "screen"); assert.equal(parseIntent("goń kota"), "chase");
 });
+// symulacja napędu różnicowego: moce kół (motors) albo ruch z tabeli MOVES
+function driveSim(pose, r, dt = 0.1) {
+  const M = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], back: [-0.4, -0.4] };
+  const [l, rr] = r.motors ? [r.motors.l, r.motors.r] : M[r.move] || [0, 0];
+  const v = ((l + rr) / 2) * 0.5, w = ((l - rr) / 2) * 2.5;   // 0,5 m/s i 2,5 rad/s przy pełnej mocy
+  pose.heading += w * dt; pose.x += Math.sin(pose.heading) * v * dt; pose.z -= Math.cos(pose.heading) * v * dt;
+}
+t("jazda ciągła: płynnie po trasie z zakrętem, bez zatrzymywania się", () => {
+  const map = new GridMap(), b = new Brain({ useMind: false, navMode: "continuous" }, map);
+  map.hand = true;
+  for (let z = 0.3; z >= -3.2; z -= 0.05) for (let x = -0.5; x <= 0.5; x += 0.05) map.addFree(x, z, 100);      // korytarz prosto
+  for (let z = -2.5; z >= -3.2; z -= 0.05) for (let x = 0.5; x <= 2.5; x += 0.05) map.addFree(x, z, 100);      // potem w prawo
+  for (let z = 0.3; z >= -2.5; z -= 0.05) for (let x = 0.55; x <= 2.5; x += 0.05) map.addObstacle(x, z, 100);  // ściana
+  map.setPlace("kuchnia", 2.2, -2.85);
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [], stops = 0, steps = 0;
+  for (let i = 0; i < 1500 && b.state === "goto"; i++) {
+    t += 100; const r = b.update({ dets: [], scan: free, pose: { ...pose } }, t); if (r.say) says.push(r.say);
+    if (r.move === "stop") stops++; steps++; driveSim(pose, r);
+    if (pose.x > 0.6 && pose.z > -2.4) throw new Error("ściął róg przez ścianę: " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+  }
+  assert.ok(says.some((s) => /Jestem/.test(s)), says.join(" | ") + " poz " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+  assert.ok(stops <= 2, "jechał płynnie, zatrzymań: " + stops + " na " + steps);
+  assert.ok(steps * 0.1 < 25, "czas " + (steps * 0.1).toFixed(1) + " s");
+});
+t("jazda ciągła: ukryta przeszkoda wykryta sprawdzaniem w tle – objazd bez wjechania", () => {
+  const map = new GridMap(), b = new Brain({ useMind: false, navMode: "continuous", pathCheck: true }, map);
+  map.hand = true;
+  for (let z = 0.3; z >= -3.2; z -= 0.05) for (let x = -0.6; x <= 1.5; x += 0.05) map.addFree(x, z, 100);
+  map.setPlace("kuchnia", 0, -3);
+  const wallZ = -1.5, inWall = (x) => x < 0.6;
+  const trueFree = (p) => { const sz = -Math.cos(p.heading), sx = Math.sin(p.heading), px = Math.cos(p.heading), pz = Math.sin(p.heading);
+    for (let d = 0.05; d < 2.5; d += 0.05) for (let o = -0.2; o <= 0.2001; o += 0.05) { const x = p.x + sx * d + px * o, z = p.z + sz * d + pz * o; if (Math.abs(z - wallZ) < 0.03 && inWall(x) && p.z > wallZ) return d; } return 2.5; };
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  const pose = { x: 0, z: 0, heading: 0 }; let t = 0, says = [], pending = null;
+  for (let i = 0; i < 2500 && b.state === "goto"; i++) {
+    t += 100; const r = b.update({ dets: [], scan: free, pose: { ...pose } }, t); if (r.say) says.push(r.say);
+    if (pending) { b.setPathCheck({ id: pending.id, free: pending.free }); pending = null; }   // wynik przychodzi z opóźnieniem jednej klatki
+    if (b.checkReq) { pending = { id: b.checkReq.id, free: trueFree(pose) }; b.checkReq = null; }
+    const before = { ...pose }; driveSim(pose, r);
+    if (inWall(pose.x - 0.12) && before.z > wallZ && pose.z <= wallZ + 0.05) throw new Error("wjechał w przeszkodę przy x=" + pose.x.toFixed(2));
+  }
+  assert.ok(says.some((s) => /Jestem/.test(s)), says.join(" | ") + " poz " + pose.x.toFixed(2) + "," + pose.z.toFixed(2));
+});
+t("jazda ciągła: utknął -> pyta większy model i wykonuje jego radę", () => {
+  const map = new GridMap(), b = new Brain({ useMind: true, navMode: "continuous" }, map);
+  map.hand = true;
+  for (let z = 0.3; z >= -3.2; z -= 0.05) for (let x = -0.5; x <= 0.5; x += 0.05) map.addFree(x, z, 100);
+  map.setPlace("kuchnia", 0, -3);
+  b.goto(map.findPlace("kuchnia"), 0, 0);
+  let t = 0, asked = null, says = [], after = [];
+  for (let i = 0; i < 200; i++) {
+    t += 100; const r = b.update({ dets: [], scan: free, pose: { x: 0, z: 0, heading: 0 } }, t);   // koła się ślizgają – brak postępu
+    if (r.say) says.push(r.say);
+    if (r.need && !r.need.waiting && !asked) { asked = { task: r.need.task, t }; }
+    if (asked && t === asked.t + 2000) b.setMindResult({ visible: false, direction: "right" });
+    if (asked && t > asked.t + 2000) after.push(r.move);
+  }
+  assert.ok(asked && asked.task === "stuck" && asked.t > 11000 && asked.t < 14000, JSON.stringify(asked));
+  assert.ok(says.some((s) => /Utknąłem/.test(s)), says.join(" | "));
+  assert.equal(after[0], "turnRight", "wykonał radę: " + after.slice(0, 3).join(","));
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

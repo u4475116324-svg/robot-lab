@@ -130,7 +130,7 @@ export class Brain {
   reset(state, now, yaw) {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
-    this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0;
+    this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
     this.legs = 0; this.mindDir = 0; this.final = null;
   }
 
@@ -166,10 +166,11 @@ export class Brain {
   /* inp: { dets, scan, yaw (° CCW), pose? {x, z, heading (rad, + w prawo)} } */
   update(inp, now) {
     let need = null;
-    this.detail = null;
+    this.detail = null; this.motor = null;
     const out = (move, say = null, done = false) => {
+      if (!say && this.navSay) { say = this.navSay; } this.navSay = null;
       if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
-      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null };
+      return { move, say, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null, motors: this.motor || null };
     };
     this._need = (n) => (need = n);
     const cfg = this.cfg, scan = inp.scan, yaw = inp.yaw || 0;
@@ -323,7 +324,7 @@ export class Brain {
       else {
         const stop = this.pickStop(inp.pose);
         if (!stop) return out("stop", this.state === "chase" ? "Sprawdziłem wszystko. Kot dobrze się schował." : "Sprawdziłem całe mieszkanie i nie mogę cię znaleźć.", true);
-        this.goal = stop; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.sub = "travel";
+        this.goal = stop; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null; this.sub = "travel";
         if (stop.name) return out("stop", `Sprawdzę: ${stop.name}.`);
       }
     }
@@ -359,7 +360,7 @@ export class Brain {
       if (Math.abs(yaw - this.yawStart) < 120 || personSeen) return out(this.lastSide > 0 ? "turnLeft" : "turnRight");
       if (tour) {
         const spot = this.pickHideSpot(inp.pose);
-        if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.sub = "travel";
+        if (spot) { this.goal = spot; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null; this.sub = "travel";
           return out("stop", spot.name ? `Uciekam: ${spot.name}!` : "Uciekam!"); }
       }
       this.sub = "wander"; this.phaseT = now; this.legs = 0;
@@ -411,6 +412,84 @@ export class Brain {
     return null;
   }
 
+  // przeszkoda przed robotem w odległości f: tymczasowo na mapę (pas ±half), żeby planer ją ominął
+  stampAhead(pose, f, half = 0.3) {
+    const h = pose.heading, sx = Math.sin(h), sz = -Math.cos(h), px = Math.cos(h), pz = Math.sin(h);
+    const put = this.map.addTmpObstacle ? (x, z) => this.map.addTmpObstacle(x, z, 100) : (x, z) => this.map.addObstacle(x, z, 60);
+    for (let o = -half; o <= half + 1e-3; o += 0.05) for (const extra of [0, 0.05]) put(pose.x + sx * (f + extra) + px * o, pose.z + sz * (f + extra) + pz * o);
+  }
+
+  /* ---------- jazda ciągła: decyzja w każdej klatce, płynne skręcanie po trasie ----------
+     ARCore (pozycja) + trasa z mapy + bieżąca głębia (hamowanie) + sprawdzanie drogi w tle (segmentacja/głębia YOLO);
+     gdy przez 12 s nie ma postępu – pytamy większy model (VLM), którędy jest wolno. */
+  navCont(goal, ctx) {
+    const { now, inp } = ctx, pose = inp.pose, cfg = this.cfg;
+    const dist = Math.hypot(goal.x - pose.x, goal.z - pose.z);
+    if (dist < 0.35) { this.cont = null; return "arrived"; }
+    const c = this.cont || (this.cont = { planT: -1e9, checkT: -1e9, stampT: -1e9, best: null, progT: now, stuckN: 0, reqPose: {} });
+    // manewr ratunkowy (po radzie modelu albo po zablokowaniu): krótki ruch, potem nowa trasa
+    if (c.escape) { if (now < c.escape.until) { this.detail = c.escape.label; return c.escape.move; } c.escape = null; c.planT = -1e9; }
+    // czekamy na radę większego modelu
+    if (c.askingMind) {
+      if (this.mindResult) {
+        const d = this.mindResult.direction; this.mindResult = null; c.askingMind = false; c.progT = now; c.best = null;
+        const E = { left: ["turnLeft", 1300], right: ["turnRight", 1300], back: ["back", 1200], center: ["slow", 1200] }, e = E[d] || ["back", 1000];
+        c.escape = { move: e[0], until: now + e[1], label: "rada umysłu" }; return e[0];
+      }
+      if (now - c.mindT > MIND_TIMEOUT) { c.askingMind = false; c.escape = { move: "back", until: now + 1000, label: "cofam" }; return "back"; }
+      this._need({ task: "stuck", waiting: true }); this.detail = "zastanawiam się"; return "stop";
+    }
+    if (inp.scan && inp.scan.blind) { this.detail = "nic nie widzę"; return "stop"; }
+    // trasa liczona co 1,5 s (albo od razu po przeszkodzie)
+    if (now - c.planT > 1500 || !this.path) {
+      c.planT = now; const p = this.map.plan(pose, goal);
+      if (!p) { if (++this.noPath >= 4) return "noPath"; return "stop"; }
+      this.noPath = 0; this.path = p.slice(1);
+      let L = 0, a = pose; for (const q of this.path) { L += Math.hypot(q.x - a.x, q.z - a.z); a = q; } this.pathLeft = L;
+    }
+    // postęp; 12 s bez postępu = utknął -> większy model (albo cofnięcie)
+    const togo = this.pathLeft != null ? Math.min(this.pathLeft, dist + 3) : dist;
+    if (c.best == null || togo < c.best - 0.15) { c.best = togo; c.progT = now; }
+    if (now - c.progT > 12000) {
+      c.progT = now; c.best = null;
+      if (++c.stuckN > 4) return "noPath";
+      if (cfg.useMind) { c.askingMind = true; c.mindT = now; this.mindResult = null; this._need({ task: "stuck" }); this.navSay = "Utknąłem. Zastanowię się…"; return "stop"; }
+      c.escape = { move: "back", until: now + 1000, label: "cofam" }; return "back";
+    }
+    // punkt na trasie ok. 0,5 m przed robotem (pościg za punktem – płynne łuki zamiast „obróć się – jedź”)
+    let tgt = this.path.length ? this.path[this.path.length - 1] : goal, acc = 0, prev = pose;
+    for (const q of this.path) { const d = Math.hypot(q.x - prev.x, q.z - prev.z); if (acc + d >= 0.5) { const k = (0.5 - acc) / d; tgt = { x: prev.x + (q.x - prev.x) * k, z: prev.z + (q.z - prev.z) * k }; break; } acc += d; prev = q; }
+    const err = wrap(Math.atan2(tgt.x - pose.x, -(tgt.z - pose.z)) - pose.heading);
+    // przeszkoda tuż przed nami (głębia ARCore, ostrożna pamięć): zapamiętaj, krótki obrót w wolniejszą stronę, nowa trasa
+    if (ctx.blocked && Math.abs(err) < 0.9) {
+      if (now - c.stampT > 1500) { c.stampT = now; this.blockedN = (this.blockedN || 0) + 1; this.stampAhead(pose, Math.max(0.2, Math.min(inp.scan.front, 1))); }
+      c.planT = -1e9; c.escape = { move: ctx.freerTurn(), until: now + 600, label: "omijam" }; return "stop";
+    }
+    // sprawdzanie drogi w tle (segmentacja + głębia YOLO) co ok. 1,2 s – ogranicza prędkość
+    if (cfg.pathCheck && now - c.checkT > 1200 && !this.checkReq) {
+      c.checkT = now; const id = (this.checkSeq = (this.checkSeq || 0) + 1); this.checkReq = { id }; c.reqPose[id] = { x: pose.x, z: pose.z, h: pose.heading };
+    }
+    let v = 0.6;
+    const cr = this.checkRes, rp = cr && c.reqPose[cr.id];
+    if (rp && Math.abs(wrap(pose.heading - rp.h)) < 0.35) {
+      const f = cr.free - Math.hypot(pose.x - rp.x, pose.z - rp.z);   // pomniejszone o drogę od zdjęcia
+      if (f < 0.35 && Math.abs(err) < 0.9) {
+        if (now - c.stampT > 1500) { c.stampT = now; this.blockedN = (this.blockedN || 0) + 1; this.stampAhead(pose, Math.max(0.2, f)); }
+        this.checkRes = null; c.planT = -1e9; return "stop";
+      }
+      if (f < 0.9) v = Math.min(v, 0.25 + 0.35 * (f - 0.35) / 0.55);
+    }
+    const front = inp.scan ? inp.scan.front : Infinity;
+    if (front < cfg.slowDist) v = Math.min(v, 0.25 + 0.35 * Math.max(0, front - cfg.stopDist) / (cfg.slowDist - cfg.stopDist));
+    if (dist < 0.6) v = Math.min(v, 0.35);
+    this.detail = `${dist.toFixed(1).replace(".", ",")} m`;
+    // duży kąt: obrót w miejscu; mały: łuk (prawe koło wolniej = w prawo)
+    if (Math.abs(err) > 0.9) { const t = err > 0 ? "turnRight" : "turnLeft"; this.motor = { l: err > 0 ? 0.45 : -0.45, r: err > 0 ? -0.45 : 0.45 }; return t; }
+    const w = Math.max(-0.35, Math.min(0.35, err * 0.6)); v *= 1 - Math.min(0.6, Math.abs(err));
+    this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) };
+    return Math.abs(err) < 0.15 ? (v < 0.4 ? "slow" : "forward") : err > 0 ? "forwardRight" : "forwardLeft";
+  }
+
   // wynik sprawdzenia drogi przed krokiem (z aplikacji): { id, free (m), why }
   setPathCheck(r) { this.checkRes = r; }
 
@@ -429,6 +508,7 @@ export class Brain {
      obróć się w miejscu w stronę następnego punktu trasy -> jedź prosto (do ~1,2 m) -> krótki postój -> sprawdź trasę.
      W trakcie odcinka decyzja się nie zmienia (bez „szarpania”); przerywa go tylko przeszkoda albo duży zjazd z kursu. */
   navTo(goal, ctx) {
+    if (this.cfg.navMode === "continuous") return this.navCont(goal, ctx);
     const { now, inp } = ctx, pose = inp.pose;
     const dist = Math.hypot(goal.x - pose.x, goal.z - pose.z);
     if (dist < 0.35) { this.seg = null; return "arrived"; }

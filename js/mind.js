@@ -19,6 +19,8 @@ export const TASKS = {
     'Answer ONLY one JSON object: {"visible": true or false, "direction": "left" or "center" or "right" or "none", "open_way": "left" or "center" or "right"}',
   hide: 'Camera of a small floor robot (15 cm tall) that wants to hide. Is there a good hiding spot (under a bed, table, chair, sofa, behind a curtain)? ' +
     'Answer ONLY one JSON object: {"hiding_spot": true or false, "direction": "left" or "center" or "right" or "none", "what": "one or two words"}',
+  stuck: 'Camera of a small floor robot (15 cm tall) that is stuck and cannot drive forward. Where is the floor free to drive? ' +
+    'Answer ONLY one JSON object: {"free": "left" or "center" or "right" or "back"}',
   describe: 'Camera of a small floor robot. Answer ONLY one JSON object: ' +
     '{"room": "kitchen" or "living room" or "bedroom" or "bathroom" or "hallway" or "other", "people": number, "cat": true or false, "objects": ["up to 3 short names"]}',
 };
@@ -114,6 +116,7 @@ export function toBrainResult(task, j) {
   if (!j) return { visible: false, direction: "none" };
   const dir = (d) => (["left", "center", "right"].includes(d) ? d : "none");
   if (task === "hide") return { visible: !!j.hiding_spot, direction: j.hiding_spot ? dir(j.direction) : "none" };
+  if (task === "stuck") return { visible: false, direction: ["left", "center", "right", "back"].includes(j.free) ? j.free : "none" };
   if (j.visible === true) return { visible: true, direction: dir(j.direction) === "none" ? "center" : dir(j.direction) };
   return { visible: false, direction: dir(j.open_way) };   // nie widać – podpowiedź, gdzie jest wolna droga
 }
@@ -138,6 +141,7 @@ export function sayPolish(task, j) {
     if (objs.length) parts.push(`Widzę też ${objs.join(" i ")}.`);
     return parts.join(" ");
   }
+  if (task === "stuck") { const G = { left: "w lewo", right: "w prawo", center: "prosto", back: "do tyłu" }; return G[j.free] ? `Spróbuję ${G[j.free]}.` : "Nie wiem którędy. Cofnę się."; }
   if (task === "hide") return j.hiding_spot ? `Tam ${DIRS[j.direction] || ""} jest dobra kryjówka!` : "Tu nie ma gdzie się schować.";
   const cat = task === "find_cat";
   // mały VLM potrafi „zobaczyć” kota w poduszce – mówimy ostrożnie i sprawdzamy
