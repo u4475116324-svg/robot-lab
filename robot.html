@@ -47,10 +47,14 @@
   .aronly { display:none; }
   /* tryb ARCore: interfejs na obrazie z kamery */
   html.ar, html.ar body { background:transparent; }
-  html.ar section { background:rgba(13,15,18,.72); }
+  html.ar section { background:rgba(13,15,18,.86); }
+  html.ar.slim section:not(:first-of-type), html.ar.slim .views, html.ar.slim .stats, html.ar.slim header { display:none !important; }
+  #feed { margin-top:8px; padding:8px; background:#050607; border-radius:8px; font-size:13px; line-height:1.45; height:10.5em; overflow-y:auto; }
+  #feed div { overflow-wrap:anywhere; } #feed div:first-child { color:#fff; } #feed .w { color:var(--warn); } #feed time { color:var(--dim); font-variant-numeric:tabular-nums; margin-right:6px; }
   html.ar .noar { display:none !important; }
   html.ar .aronly { display:block; }
   html.ar button.aronly { display:inline-block; }
+  html.ar .views.aronly { display:grid; align-items:start; }
   html.ar #ui { max-height:100vh; overflow-y:auto; }
   /* mordka kota */
   #face { position: fixed; inset: 0; z-index: 9999; background: #000; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
@@ -134,7 +138,6 @@
   </svg>
   <div id="faceHint">dotknij dwa razy, żeby wrócić · albo powiedz „pokaż ekran”</div>
 </div>
-</div>
 <header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./" class="noar">menu</a></header>
 <div id="errBox" hidden style="margin:8px 10px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
 
@@ -145,14 +148,16 @@
   </div>
   <div id="sayLine"></div>
   <div id="heard"></div>
+  <div id="feed" aria-label="dziennik: co robot robi i dlaczego stoi"><div class="dim">tu pojawi się, co robot robi i dlaczego stoi</div></div>
   <div class="views noar">
     <div class="live"><video id="cam" playsinline muted></video><canvas id="ov"></canvas></div>
     <canvas id="radar" width="300" height="200"></canvas>
   </div>
-  <div class="views aronly" style="grid-template-columns:1fr 1fr">
+  <div class="views aronly" style="grid-template-columns:1.6fr 1fr">
     <canvas id="map" width="320" height="320"></canvas>
     <canvas id="thumb" width="240" height="320"></canvas>
   </div>
+  <div class="dim aronly">mapa: <span style="color:#3ddc84">●</span> robot · <span style="color:#ff5c5c">●</span> Ty · <span style="color:#ffb020">●</span> cel · zielone pole: wolna podłoga · jasne: przeszkody</div>
   <div class="stats">
     <div><b id="stFps">–</b><span>cykli/s</span></div>
     <div><b id="stDet">–</b><span>det ms</span></div>
@@ -167,6 +172,7 @@
     <button id="btnStartPlay" class="primary">🎮 ARCore bez mapy (mapuje w trakcie)</button>
     <button id="btnStart">Start bez mapy</button>
     <button id="btnStop" disabled>Stop</button>
+    <button id="btnSlim" class="aronly">👁 Zwiń / pokaż menu</button>
   </div>
   <div class="dim" id="status">wyłączony</div>
 </section>
@@ -293,6 +299,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.8.4"></script>
+<script type="module" src="js/app.js?v=0.8.5"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.4";
+import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.5";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -304,7 +304,7 @@ export class Brain {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
     this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
-    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null; this.un = null; this.stalls = []; this.rounds = 0; this.lookN = 0;
+    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null; this.local = null; this.un = null; this.stalls = []; this.rounds = 0; this.lookN = 0;
   }
   // zdarzenia do logu (np. znalezione kryjówki) – aplikacja je odbiera i zapisuje
   drainEvents() { const e = this.events || []; this.events = []; return e; }
@@ -351,6 +351,7 @@ export class Brain {
     this.detail = null; this.motor = null; this.pulse = 0; this.hold = false;
     this.prevOut = this.lastOut || null;
     const out = (move, say = null, done = false) => {
+      if (this.turn && !this.motor && (move === "forwardLeft" || move === "forwardRight")) { const w = move === "forwardRight" ? 0.1 : -0.1; this.motor = { l: 0.42 + w, r: 0.42 - w }; }   // z tabeli ruchów taki „lekki skręt” kręcił robotem o 70–100° na sekundę
       this.lastOut = { move, motors: this.motor };
       if (!say && this.navSay) { say = this.navSay; } this.navSay = null;
       if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
@@ -390,15 +391,18 @@ export class Brain {
     }
     const visible = this.target && now - this.target.t < SEEN_MS ? this.target : null;
     const tour = !!(this.map && inp.pose);
-
-    if (this.state !== "idle" && this.state !== "hidden" && !(this.state === "hide" && !tour)) { const r = this.unstick(ctx, visible); if (r) return r; }
+    // Na silnikach i z modelem głębi robot jedzie według mapy z głębi, tak samo jak bez AR (mapa zasłon, omijanie, zwiedzanie). Mapa pokojów z ARCore
+    // zostaje do „jedź do kuchni”, a przy szukaniu – gdy zna kilka nazwanych miejsc, które warto sprawdzić.
+    if (this.local == null && (tour || !this.map)) this.local = !this.map || (!!cfg.localNav && !(this.state === "hide" && this.map.findPlace("kryjowka")) && !(/find|chase/.test(this.state) && Object.keys(this.map.places).length > 1));
+    const loc = !!this.local, hideL = this.state === "hide" && loc;
+    if (this.state !== "idle" && this.state !== "hidden" && !hideL) { const r = this.unstick(ctx, visible); if (r) return r; }
     switch (this.state) {
       case "idle": case "hidden": {
         if (this.state === "hidden" && (inp.dets || []).some((d) => d.cls === CLS.person && d.h > 0.6)) { this.state = "idle"; return out("stop", "Znalazłeś mnie!"); }
         return out("stop");
       }
       case "come": case "find": case "chase": {
-        if (!this.map) this.navTick(ctx);
+        if (!this.map || loc) this.navTick(ctx);
         const limit = tour ? (this.state === "chase" ? 180000 : 360000) : 300000;
         if (now - this.t0 > limit) return out("stop", this.state === "chase" ? "Kot uciekł." : "Nie mogę cię znaleźć.", true);
         const near = this.state === "chase" ? cfg.catNear : cfg.personNear;
@@ -415,7 +419,7 @@ export class Brain {
           if (now - this.holdT < 1500) { this.detail = "chyba coś widzę"; return out("stop"); }
           this.ignoreUntil = now + 3000; this.holdT = 0;   // nie potwierdziło się (np. poduszka) – szukamy dalej
         } else if (!cand || visible) this.holdT = 0;
-        if (visible && pose && visible.w) {
+        if (visible && pose && visible.w && !(loc && this.map)) {
           // znamy położenie celu w pokoju: kierujemy się według pozycji ARCore (co klatkę), nie tylko według ramki
           this.sub = "approach";
           const r = this.steerTo(visible.w, ctx, 1.0);
@@ -431,7 +435,7 @@ export class Brain {
           const half = (cfg.hfovDeg || 51) / 2;
           const err = visible.bearing != null ? Math.max(-2, Math.min(2, -wrapDeg(visible.bearing - yawLead) / half)) : visible.cx;   // + = w prawo
           // prosto się nie da (futryna, stół na skos)? jedź trasą po mapie z głębi
-          if (this.hz && !this.map && visible.bearing != null && visible.bot != null && this.state !== "chase") {
+          if (this.hz && (!this.map || loc) && visible.bearing != null && visible.bot != null && this.state !== "chase") {
             const hz = this.hz, d = personDist(visible, cfg), a = (visible.bearing * Math.PI) / 180, rad = cfg.robotW / 2 + 0.02;
             if (inp.detsFresh !== false || !hz.tgt) hz.tgt = { x: hz.odo.x - Math.sin(a) * d, z: hz.odo.z - Math.cos(a) * d };
             if (d > 0.9 && !hz.map.straightClear(hz.odo, hz.tgt, rad)) {
@@ -448,7 +452,7 @@ export class Brain {
           return out(Math.abs(err) < 0.15 ? (ctx.slowZone ? "slow" : "forward") : err < 0 ? "forwardLeft" : "forwardRight");
         }
         // cel zniknął z kadru: najpierw jedź tam, gdzie go ostatnio widziałeś (do 5 s), potem szukaj
-        if (pose && this.target && this.target.w && now - this.target.t < 5000) {
+        if (pose && !(loc && this.map) && this.target && this.target.w && now - this.target.t < 5000) {
           this.sub = "toLastSeen";
           const r = this.steerTo(this.target.w, ctx, 0.8);
           if (r.dist < 0.4 || (ctx.blocked && Math.abs(r.err) < 0.5)) { this.target.w = null; this.sub = null; return out("stop"); }
@@ -465,9 +469,9 @@ export class Brain {
           } else if (Math.abs(this.yawLead - this.yawStart) < 40 && el < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
         }
         if (this.sub === "approach" || this.sub === "toLastSeen" || this.sub === "reacquire") this.sub = null;   // zgubiony cel -> szukamy dalej
-        return tour ? this.search(ctx, tour) : this.map ? out("stop") : this.exploreLocal(ctx);
+        return loc ? this.exploreLocal(ctx) : tour ? this.search(ctx, tour) : out("stop");
       }
-      case "hide": return tour ? this.hide(ctx, tour) : this.map ? out("stop") : this.hideLocal(ctx);
+      case "hide": return hideL ? this.hideLocal(ctx) : tour ? this.hide(ctx, tour) : out("stop");
       case "goto": {
         if (!tour) return out("stop", "Nie mam mapy – włącz tryb z mapą.", true);
         if (now - this.t0 > 120000) return out("stop", "Nie mogę tam dojechać.", true);
@@ -659,7 +663,7 @@ export class Brain {
     const el = now - this.un.t; this.detail = "coś mnie blokuje";
     if (el < 150) return out("stop");
     if (el < 650) return out("back");
-    if (el < 1250 && this.un.kind === "drive" && !this.map && this.state !== "hide") return out(this.un.dir);
+    if (el < 1250 && this.un.kind === "drive" && (!this.map || this.local) && this.state !== "hide") return out(this.un.dir);
     this.un = null; if (this.hz) this.hz.planT = -1e9;
     return out("stop");
   }
@@ -1012,6 +1016,7 @@ export class Brain {
     else if (Math.abs(err) > 0.45) move = err > 0 ? "turnRightSlow" : "turnLeftSlow";
     else if (Math.abs(err) > 0.15) move = err > 0 ? "forwardRight" : "forwardLeft";
     else move = ctx.slowZone || dist < slowBelow ? "slow" : "forward";
+    if (this.turn && Math.abs(err) <= 0.45) { const v = ctx.slowZone || dist < slowBelow ? 0.35 : 0.55, w = Math.max(-0.13, Math.min(0.13, err * 0.35)); this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) }; }
     return { move, err, dist };
   }
 
