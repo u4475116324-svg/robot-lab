@@ -1,18 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.4";
-import { GridMap } from "./map.js?v=0.7.4";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.4";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.4";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.4";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.7.4";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.5";
+import { GridMap } from "./map.js?v=0.7.5";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.5";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.5";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.5";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.7.5";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.7.4";
+const VERSION = "0.7.5";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -69,6 +69,8 @@ function brainConfig() {
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode,
+    // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
+    hfovDeg: (2 * Math.atan(Math.tan(((settings.vfovDeg || 65) * Math.PI) / 360) * 0.75) * 180) / Math.PI,
   };
 }
 const brain = new Brain(brainConfig());
@@ -329,7 +331,7 @@ function doCommand(intent, arg) {
 }
 
 /* ---------- Pico przez Web Serial (na później) ---------- */
-let serialWriter = null, lastSerial = 0;
+let serialWriter = null, lastSerial = 0, lastSerialKey = "";
 async function connectPico() {
   try {
     const link = await openPicoLink(); serialWriter = link;
@@ -342,7 +344,7 @@ async function connectPico() {
 }
 function sendMotors(move, motors = null) {
   if (!serialWriter) return;
-  const now = performance.now(); if (now - lastSerial < 50) return; lastSerial = now;
+  const now = performance.now(), key = move + (motors ? `${motors.l.toFixed(2)},${motors.r.toFixed(2)}` : ""); if (now - lastSerial < 45 && key === lastSerialKey) return; lastSerial = now; lastSerialKey = key;
   const m0 = motors || MOVES[move] || MOVES.stop;   // jazda ciągła podaje dokładne moce kół
   // prędkość z ustawień: część „do przodu” i część „obrót” skalowane osobno (domyślnie 60 i 40 = jak w tabeli ruchów)
   const v = (m0.l + m0.r) / 2 * (settings.driveSpeed / 60), w = (m0.l - m0.r) / 2 * (settings.turnSpeed / 40);
@@ -391,7 +393,8 @@ function decide(now) {
     sensors.yaw += k * settings.turnRateDps * (settings.turnSpeed / 40) * dt;
   }
   yawEstAt = now;
-  const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  const detsFresh = detSeq !== decidedSeq; decidedSeq = detSeq;
+  const res = brain.update({ dets: lastDets, detsFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
   lastMoveSent = res.move;
   lastRes = res;
   if (res.say) say(res.say);
@@ -405,13 +408,14 @@ function decide(now) {
     else if (/Utknąłem|Nie znam drogi|Nie mogę|zgubiłem/i.test(res.say)) setMood("confused", 3000);
   }
   cue(res.move, res.state, res.detail); sendMotors(res.move, res.motors);
-  if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
+  if (++cycleLogN % 3 === 0 || res.move !== lastLoggedMove || res.say) { lastLoggedMove = res.move; log("cycle", {
     state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
     dets: lastDets.map((d) => [d.cls, +d.cx.toFixed(2), +d.h.toFixed(2), d.id ?? null, d.dist ? +d.dist.toFixed(2) : null, d.bot != null ? +d.bot.toFixed(2) : null]), yaw: +sensors.yaw.toFixed(1),
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
     ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
-  });
+    fresh: detsFresh, bearing: brain.target && brain.target.bearing != null ? Math.round(brain.target.bearing) : null, motors: res.motors || null,
+  }); }
   secN++;
   if (now - secStart > 1000) { fps = (secN * 1000) / (now - secStart); secN = 0; secStart = now; updateStats(); }
 }
@@ -436,22 +440,27 @@ async function startCameraMode() {
   log("start", { mode: "camera", det: settings.det, depth: settings.depth, cam: `${video.videoWidth}x${video.videoHeight}` });
   say("Cześć! Jestem gotowy."); drawLoop();
   if (settings.useMind) ensureMind();
+  // decyzje 20 razy na sekundę (obrót mierzy żyroskop), detekcja tylko aktualizuje cel, gdy przyjdzie nowy wynik
+  const ctl = setInterval(() => { if (running) decide(performance.now()); }, 50);
   let cycle = 0;
   while (running) {
     let bmp; try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
+    const yawAtGrab = sensors.yaw;   // kierunek robota w chwili zrobienia klatki (wynik przyjdzie, gdy już się obróci)
     try {
       if (!mind.busy) {
         const r = await detect(det, bmp);
-        detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes; lastDets = toDets(r.boxes, srcW, srcH);
+        detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
+        lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++;
         if (cycle % 2 === 0) {
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) { applyBrainConfig(); lastScan = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); lastScanAt = performance.now(); }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
     } catch (e) { if (running) showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
-    bmp.close(); decide(performance.now()); cycle++;
+    bmp.close(); cycle++;
     await nextFrame();
   }
+  clearInterval(ctl);
   cleanup();
 }
 
@@ -459,7 +468,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let playMode = false, lastOccDecay = 0, yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let detSeq = 0, decidedSeq = -1, lastLoggedMove = "", playMode = false, lastOccDecay = 0, yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false, play = false) {
   if (running || arRunning) return;
@@ -729,6 +738,7 @@ function onArFrameInner(f) {
       // pozycja kamery i głębia ARCore z TEJ chwili – wyniki przyjdą później, gdy robot już się przesunie
       const snap = f.viewSnapshot(), camAt = { x: f.pose.x, y: f.pose.y, z: f.pose.z };
       const fixAt = Object.assign(new PoseFix(), fix);   // poprawka z chwili zrobienia klatki
+      const yawAtGrabAr = sensors.yaw;
       const arSamples = [];
       const gc = withDepth ? 20 : 16, gr = withDepth ? 15 : 12;
       for (let r = 0; r < gr; r++) for (let c = 0; c < gc; c++) { const u = (c + 0.5) / gc, v = (r + 0.5) / gr; arSamples.push([u, v, f.depthAt(u, v)]); }
@@ -736,12 +746,13 @@ function onArFrameInner(f) {
         arStat.det++; arStat.lat.push(performance.now() - grabAt);
         detMs = r.speed.inference; srcW = r.width || img.width; srcH = r.height || img.height; lastBoxes = r.boxes;
         // położenie celu w pokoju: głębia ARCore w środku ramki + pozycja z chwili zrobienia klatki
+        detSeq++;
         lastDets = toDets(r.boxes, srcW, srcH).map((d, i) => {
           const b = r.boxes[i], nb = { x1: b.x1 / srcW, x2: b.x2 / srcW, y1: b.y1 / srcH, y2: b.y2 / srcH };
           const dep = boxDepth(arSamples, nb);
           if (!dep) return d;
           const p = unprojectPoint((nb.x1 + nb.x2) / 2, (nb.y1 + nb.y2) / 2, dep, snap), q = fixAt.pt(p.x, p.z);
-          return { ...d, w: { x: q.x, z: q.z }, dist: dep };
+          return { ...d, w: { x: q.x, z: q.z }, dist: dep, yaw: yawAtGrabAr };
         });
         drawThumb(img, r.boxes);
         if (withDepth) {

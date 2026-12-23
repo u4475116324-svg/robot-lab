@@ -505,5 +505,32 @@ t("zgubiony na chwilę: wolno w stronę, gdzie był, zanim zacznie pełne szukan
   const r = b.update({ dets: [], scan: free, yaw: 0 }, 1500);   // zniknął z kadru
   assert.equal(r.sub, "reacquire"); assert.equal(r.move, "turnRightSlow");
 });
+t("szybko obracający się robot (jak w logu: ~170°/s) i opóźniona detekcja: dojeżdża bez gubienia celu", () => {
+  const HFOV = 51, b = new Brain({ useMind: false, hfovDeg: HFOV, confirmHits: 3 });
+  const person = { x: 1.2, z: -2.0 };   // z przodu po prawej, ok. 2,3 m
+  const pose = { x: 0, z: 0, heading: -1.2 };   // robot patrzy mocno w lewo – musi się obrócić
+  const M = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
+  b.command("find", 0, 0);
+  let t = 0, dets = [], pending = [], says = [], looksAfterFound = 0, found = false, prevSub = null;
+  const see = (p) => { const dx = person.x - p.x, dz = person.z - p.z, d = Math.hypot(dx, dz), a = Math.atan2(dx, -dz) - p.heading, aw = Math.atan2(Math.sin(a), Math.cos(a)) * 180 / Math.PI;
+    return Math.abs(aw) < HFOV / 2 ? [{ cls: CLS.person, cx: aw / (HFOV / 2), h: Math.min(1, 1.1 / d), bot: d < 0.55 ? 1 : 0.8 }] : []; };
+  for (let i = 0; i < 1200 && b.state === "find"; i++) {
+    t += 50;
+    if (i % 5 === 0) pending.push({ at: t + 250, dets: see(pose).map((d) => ({ ...d, yaw: -pose.heading * 180 / Math.PI })) });   // klatka teraz, wynik za 250 ms
+    let fresh = false; while (pending.length && pending[0].at <= t) { dets = pending.shift().dets; fresh = true; }
+    const r = b.update({ dets, detsFresh: fresh, scan: free, yaw: -pose.heading * 180 / Math.PI }, t);
+    if (r.say) says.push(r.say);
+    if (r.sub === "approach") found = true;
+    if (found && r.sub === "look" && prevSub !== "look") looksAfterFound++;
+    prevSub = r.sub;
+    const [l, rr] = r.motors ? [r.motors.l, r.motors.r] : M[r.move] || [0, 0];
+    const v = (l + rr) / 2 * 0.65, w = (l - rr) / 2 * 7.4;   // 0,4 m/s przy 0,6 i ~170°/s przy obrocie 0,4
+    pose.heading += w * 0.05; pose.x += Math.sin(pose.heading) * v * 0.05; pose.z -= Math.cos(pose.heading) * v * 0.05;
+  }
+  const d = Math.hypot(person.x - pose.x, person.z - pose.z);
+  assert.ok(says.includes("Jestem!"), says.join(" | ") + ` (odległość ${d.toFixed(2)})`);
+  assert.equal(looksAfterFound, 0, "po znalezieniu nie zaczynał szukać od nowa");
+  assert.ok(d < 0.8, "dojechał blisko: " + d.toFixed(2));
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

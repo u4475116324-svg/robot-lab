@@ -171,6 +171,7 @@ export const TRICKS = {
   tilt:   [["turnRight", 180], ["stop", 400], ["turnLeft", 180], ["stop", 100]],
 };
 // rozglądanie: obrót o 30° (wolno), potem postój 1,2 s – detekcja dostaje kilka ostrych klatek z bezruchu
+const wrapDeg = (a) => { a = ((a + 180) % 360 + 360) % 360 - 180; return a; };
 const SEEN_MS = 1200, SEARCH_STEP = 30, SEARCH_PAUSE = 1200, MIND_TIMEOUT = 45000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -248,12 +249,16 @@ export class Brain {
     if (!cand) cand = list.sort((a, b) => b.h - a.h)[0];
     // potwierdzenie: pojedyncza pomyłka detekcji (poduszka = kot) nie uruchamia zachowania
     this.hits = (this.hits || []).filter((t) => now - t < 1500);
-    if (cand) {
+    const fresh = inp.detsFresh !== false;
+    if (cand && fresh) {
       this.hits.push(now);
       if (this.hits.length >= cfg.confirmHits || (this.target && now - this.target.t < SEEN_MS)) {
         // położenie w pokoju (w) – z tej detekcji albo zapamiętane z poprzedniej tego samego celu
         const w = cand.w || (this.target && this.target.w && (cand.id == null || cand.id === this.target.id) ? this.target.w : null);
-        this.target = { ...cand, w, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1;
+        // kierunek celu względem świata (°, jak yaw): obrót z chwili zrobienia klatki minus położenie w kadrze
+        const bearing = cand.yaw != null && inp.yawOk !== false ?   // kierunek z obrotu tylko przy prawdziwym żyroskopie
+          cand.yaw - cand.cx * (cfg.hfovDeg || 51) / 2 : null;
+        this.target = { ...cand, w, bearing, t: now }; this.lastSide = cand.cx < 0 ? -1 : 1;
       }
     }
     const visible = this.target && now - this.target.t < SEEN_MS ? this.target : null;
@@ -291,9 +296,12 @@ export class Brain {
         if (visible) {
           this.sub = "approach";
           if (isNear(visible)) return out("stop", done, true);
-          const err = visible.cx;   // -1 (lewa krawędź kadru) … 1 (prawa)
+          // błąd kierunku: z zapamiętanego kierunku celu i bieżącego obrotu (żyroskop) – nie przeskakuje celu,
+          // bo obrót kończy się, gdy robot faktycznie na niego patrzy, a nie gdy przyjdzie następna detekcja
+          const half = (cfg.hfovDeg || 51) / 2;
+          const err = visible.bearing != null ? Math.max(-2, Math.min(2, -wrapDeg(visible.bearing - yaw) / half)) : visible.cx;   // + = w prawo
           // cel daleko z boku: wolny obrót w miejscu; inaczej jazda z łagodnym skrętem proporcjonalnym do błędu
-          if (Math.abs(err) > 0.6) return out(err < 0 ? "turnLeftSlow" : "turnRightSlow");
+          if (Math.abs(err) > 0.5) return out(err < 0 ? "turnLeftSlow" : "turnRightSlow");
           if (ctx.blocked) return isNear(visible, 0.7) ? out("stop", done, true) : out(ctx.freerTurn());
           let v = ctx.slowZone ? 0.3 : 0.5; v *= 1 - Math.min(0.7, Math.abs(err));
           const w = Math.max(-0.18, Math.min(0.18, err * 0.25));
@@ -309,7 +317,12 @@ export class Brain {
         }
         if (this.target && now - this.target.t < 4000 && (this.sub === "approach" || this.sub === "reacquire")) {
           if (this.sub !== "reacquire") { this.sub = "reacquire"; this.phaseT = now; this.yawStart = ctx.yaw; }
-          if (Math.abs(ctx.yaw - this.yawStart) < 40 && now - this.phaseT < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
+          const el = now - this.phaseT;
+          if (this.target.bearing != null) {
+            // znamy kierunek: obróć się dokładnie tam, gdzie był, i chwilę jedź w tę stronę (czekając na detekcję)
+            const e = -wrapDeg(this.target.bearing - yaw);
+            if (el < 3000) { this.detail = "gdzie jesteś?"; if (Math.abs(e) > 8) return out(e > 0 ? "turnRightSlow" : "turnLeftSlow"); return out(ctx.blocked ? "stop" : "slow"); }
+          } else if (Math.abs(ctx.yaw - this.yawStart) < 40 && el < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
         }
         if (this.sub === "approach" || this.sub === "toLastSeen" || this.sub === "reacquire") this.sub = null;   // zgubiony cel -> szukamy dalej
         return this.search(ctx, tour);
