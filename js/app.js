@@ -1,18 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.2";
-import { GridMap } from "./map.js?v=0.7.2";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.2";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.2";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.2";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.7.2";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.3";
+import { GridMap } from "./map.js?v=0.7.3";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.3";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.3";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.3";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.7.3";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.7.2";
+const VERSION = "0.7.3";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -34,7 +34,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
+  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -48,7 +48,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -338,7 +338,10 @@ async function connectPico() {
 function sendMotors(move, motors = null) {
   if (!serialWriter) return;
   const now = performance.now(); if (now - lastSerial < 50) return; lastSerial = now;
-  const m = motors || MOVES[move] || MOVES.stop;   // jazda ciągła podaje dokładne moce kół
+  const m0 = motors || MOVES[move] || MOVES.stop;   // jazda ciągła podaje dokładne moce kół
+  // prędkość z ustawień: część „do przodu” i część „obrót” skalowane osobno (domyślnie 60 i 40 = jak w tabeli ruchów)
+  const v = (m0.l + m0.r) / 2 * (settings.driveSpeed / 60), w = (m0.l - m0.r) / 2 * (settings.turnSpeed / 40);
+  const m = { l: Math.max(-1, Math.min(1, v + w)), r: Math.max(-1, Math.min(1, v - w)) };
   serialWriter.write(new TextEncoder().encode(`M ${Math.round(m.l * 100)} ${Math.round(m.r * 100)}\n`)).catch(() => {});
 }
 
@@ -380,7 +383,7 @@ function decide(now) {
   // brak żyroskopu (Chrome bez zgody na czujniki ruchu): obrót szacowany z czasu i komendy silników
   if (!arRunning && sensors.source === "brak") {
     const dt = Math.min(0.3, (now - (yawEstAt || now)) / 1000), k = { turnLeft: 1, turnRight: -1, forwardLeft: 0.3, forwardRight: -0.3 }[lastMoveSent] || 0;
-    sensors.yaw += k * settings.turnRateDps * dt;
+    sensors.yaw += k * settings.turnRateDps * (settings.turnSpeed / 40) * dt;
   }
   yawEstAt = now;
   const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw, pose: currentPose() }, now);

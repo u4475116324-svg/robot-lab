@@ -245,7 +245,10 @@
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
       <label>Imię robota (odpowiada na nie i na „robot”, „kotek”) <input type="text" id="set-robotName"></label>
-      <label>Szybkość obrotu robota w miejscu (°/s) – używana, gdy brak czujnika obrotu <input type="number" id="set-turnRateDps" step="5" min="20" max="400"></label>
+      <label>Prędkość jazdy (% mocy, domyślnie 60) <input type="number" id="set-driveSpeed" step="5" min="15" max="100"></label>
+      <label>Prędkość obrotów (% mocy, domyślnie 40) <input type="number" id="set-turnSpeed" step="5" min="15" max="100"></label>
+      <p class="dim" style="margin:0">Program na Pico i tak podbija małe wartości (MIN_START), żeby silniki ruszały, a nie tylko buczały.</p>
+      <label>Szybkość obrotu robota w miejscu przy domyślnych 40% (°/s) – używana, gdy brak czujnika obrotu <input type="number" id="set-turnRateDps" step="5" min="20" max="400"></label>
       <label class="chk"><input type="checkbox" id="set-needName"> słuchanie ciągłe: komenda tylko z imieniem, np. „Robik, szukaj mnie” (gdy w domu rozmawiają inni; „stop” działa zawsze)</label>
       <label>Słuchanie ciągłe: maks. słów w komendzie <input type="number" id="set-maxWords" step="1" min="2" max="12"></label>
     </div>
@@ -284,6 +287,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.7.2"></script>
+<script type="module" src="js/app.js?v=0.7.3"></script>
 </body>
 </html>
