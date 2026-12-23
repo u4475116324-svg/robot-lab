@@ -243,9 +243,10 @@
         <option value="segments">odcinkami: obrót → stop i sprawdzenie drogi → prosto</option>
         <option value="continuous">ciągła: płynne łuki, decyzja w każdej klatce, droga sprawdzana w tle</option></select></label>
       <label class="chk"><input type="checkbox" id="set-pathCheck"> przed każdym krokiem sprawdzaj drogę (segmentacja podłogi + głębia YOLO, ok. pół sekundy postoju)</label>
-      <label class="chk"><input type="checkbox" id="set-hideSeg"> chowanie bez mapy: rozpoznawaj meble segmentacją (SegFormer, wczytuje się przy pierwszym „chowaj się”)</label>
       <label>Segmentacja – rozmiar obrazu <select id="set-segSize"><option value="256">256 (szybciej)</option><option value="320">320</option><option value="384">384 (dokładniej)</option></select></label>
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
+      <label>Szerokość robota z kołami (cm) – którędy się zmieści <input type="number" id="set-robotWidthCm" step="1" min="8" max="50"></label>
+      <label class="chk"><input type="checkbox" id="set-stallGuard"> stop, gdy silniki pracują, a robot stoi w miejscu (utknął albo w coś wjechał)</label>
       <label class="chk"><input type="checkbox" id="set-arDepthModel"> w trybie mapy także model głębi (eksperyment – z kamerą przy podłodze myli odległości i psuje mapę)</label>
       <label>Imię robota (odpowiada na nie i na „robot”, „kotek”) <input type="text" id="set-robotName"></label>
       <label>Prędkość jazdy (% mocy, domyślnie 60) <input type="number" id="set-driveSpeed" step="5" min="15" max="100"></label>
@@ -290,6 +291,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.8.0"></script>
+<script type="module" src="js/app.js?v=0.8.1"></script>
 </body>
 </html>

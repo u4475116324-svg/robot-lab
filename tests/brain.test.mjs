@@ -1,6 +1,6 @@
 // Testy logiki robota w Node: komendy, skan na syntetycznej scenie, zachowania.
 import assert from "node:assert/strict";
-import { parseIntent, parseCommand, matchCommand, floorScan, scanFromPoints, Brain, DEFAULTS, CLS, segSummary } from "../js/brain.js";
+import { parseIntent, parseCommand, matchCommand, floorScan, scanFromPoints, Brain, DEFAULTS, CLS } from "../js/brain.js";
 import { GridMap } from "../js/map.js";
 
 let fails = 0;
@@ -113,19 +113,6 @@ t("goń kota: limit 30 s", () => {
   const b = new Brain(); b.command("chase", 0);
   const r = b.update({ dets: [], scan: free }, 31000);
   assert.equal(r.say, "Kot uciekł.");
-});
-t("chowaj się bez mapy: najpierw odwrót od szukającego, potem jazda; po schowaniu „Znalazłeś mnie!”", () => {
-  const b = new Brain({ useMind: false }); b.command("hide", 0, 0);
-  assert.match(b.update({ dets: [{ cls: CLS.person, cx: 0.3, h: 0.4 }], scan: free, yaw: 0 }, 100).move, /turn/);
-  let t = 100, yaw = 0, r, drove = false;
-  for (let i = 0; i < 1200 && b.state === "hide"; i++) {   // bez mebli: eksploracja od szukającego i sprawdzanie
-    t += 50; if (r) { if (/Left/.test(r.move)) yaw += 5; if (/Right/.test(r.move)) yaw -= 5; if (/forward|slow/.test(r.move)) drove = true; }
-    const front = b.sub === "check" ? 0.5 : 3;   // patrząc na szukającego: przeszkoda blisko = zasłania
-    r = b.update({ dets: [], detsFresh: i % 5 === 0, scan: { ...free, front }, yaw }, t);
-  }
-  assert.equal(b.state, "hidden", "stan=" + b.state + " sub=" + b.sub);
-  assert.ok(drove, "jechał");
-  assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.7 }], scan: free }, t + 100).say, "Znalazłeś mnie!");
 });
 t("ręcznie: w lewo kończy się po 45°", () => {
   const b = new Brain(); b.command("left", 0, 10);
@@ -530,109 +517,6 @@ t("szybko obracający się robot (jak w logu: ~170°/s) i opóźniona detekcja: 
   assert.ok(says.includes("Jestem!"), says.join(" | ") + ` (odległość ${d.toFixed(2)})`);
   assert.equal(looksAfterFound, 0, "po znalezieniu nie zaczynał szukać od nowa");
   assert.ok(d < 0.8, "dojechał blisko: " + d.toFixed(2));
-});
-// prosty świat 2D do chowania się: robot (x, z, yaw° w lewo), szukający, meble jako koła (rad); yaw 0 = patrzy w -z
-function hideWorld({ seeker, furn }) {
-  const HFOV = 51, half = HFOV / 2, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
-  const r = { x: 0, z: 0, yaw: 0 };
-  const rel = (o) => { const dx = o.x - r.x, dz = o.z - r.z, b = Math.atan2(-dx, -dz) * 180 / Math.PI; return { a: wrap(b - r.yaw), d: Math.hypot(dx, dz) }; };
-  const segDist = (p, a, b) => { const vx = b.x - a.x, vz = b.z - a.z, L = vx * vx + vz * vz || 1, t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.z - a.z) * vz) / L)); return Math.hypot(a.x + vx * t - p.x, a.z + vz * t - p.z); };
-  const occluded = (p) => furn.some((f) => segDist(f, r, p) < f.rad && Math.hypot(f.x - p.x, f.z - p.z) > f.rad);
-  const view = () => {
-    const out = [];
-    const ps = rel(seeker); if (Math.abs(ps.a) < half && !occluded(seeker)) out.push({ cls: CLS.person, cx: -ps.a / half, h: Math.min(1, 1.2 / ps.d), bot: 0.9, yaw: r.yaw });
-    for (const f of furn) { const q = rel(f); if (Math.abs(q.a) < half) out.push({ cls: f.cls, cx: -q.a / half, h: Math.min(1, 0.6 / Math.max(0.1, q.d - f.rad)), bot: q.d - f.rad < 0.45 ? 0.98 : 0.8, yaw: r.yaw }); }
-    return out;
-  };
-  // „front”: najbliższy brzeg mebla w pasie przed robotem
-  const scan = () => { let fr = 3; for (const o of furn) { const q = rel(o), ang = Math.asin(Math.min(1, o.rad / Math.max(o.rad, q.d))) * 180 / Math.PI; if (Math.abs(q.a) < 12 + ang) fr = Math.min(fr, q.d - o.rad); } return { front: fr, leftFree: 3, rightFree: 2, freestAngle: 0 }; };
-  const step = (res, dt) => {
-    const M = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
-    const [l, rr] = res.motors ? [res.motors.l, res.motors.r] : M[res.move] || [0, 0];
-    const v = (l + rr) / 2 * 0.65, w = (rr - l) / 2 * 7.4 * 180 / Math.PI;   // w > 0 = w lewo
-    r.yaw += w * dt; const y = r.yaw * Math.PI / 180, nx = r.x - Math.sin(y) * v * dt, nz = r.z - Math.cos(y) * v * dt;
-    if (!furn.some((f) => Math.hypot(f.x - nx, f.z - nz) < f.rad + 0.12)) { r.x = nx; r.z = nz; }   // kolizja: nie wjeżdża w mebel
-  };
-  return { r, rel, view, scan, step, occluded, seeker };
-}
-function runHide(W, maxS = 70, onCycle = null) {
-  const b = new Brain({ useMind: false, hfovDeg: 51, driveScale: 0.5 });
-  let t = 0, dets = W.view(), says = [], evs = [];
-  b.command("hide", 0, W.r.yaw);
-  for (let i = 0; i < maxS * 20 && b.state === "hide"; i++) {
-    t += 50; let fresh = false;
-    if (i % 5 === 0) { dets = W.view(); fresh = true; }
-    const res = b.update({ dets, detsFresh: fresh, segOn: false, scan: W.scan(), yaw: W.r.yaw }, t);
-    if (res.say) says.push(res.say); evs.push(...b.drainEvents());
-    if (onCycle) onCycle(res, b, t);
-    W.step(res, 0.05);
-  }
-  return { b, says, evs, t };
-}
-t("chowanie bez mapy: odwraca się od szukającego, wybiera kanapę za sobą i do niej jedzie", () => {
-  const W = hideWorld({ seeker: { x: 0, z: -1.5 }, furn: [{ cls: 57, x: 0.6, z: 2.4, rad: 0.45 }, { cls: 56, x: -0.3, z: -2.5, rad: 0.25 }] });
-  let minD = 9;
-  const { says, evs, b } = runHide(W, 70, () => { minD = Math.min(minD, W.rel({ x: 0.6, z: 2.4 }).d - 0.45); });
-  const scout = evs.find((e) => e.ev === "hide-scout");
-  assert.equal(scout && scout.pick, "kanapa", JSON.stringify(scout));
-  assert.ok(says.includes("Kryjówka: kanapa!"), says.join(" | "));
-  assert.ok(minD < 0.7, "dojechał do kanapy: " + minD.toFixed(2));
-  assert.ok(evs.some((e) => e.ev === "hide-check"), "sprawdzał, czy go widać");
-  assert.equal(b.state, "hidden");
-  assert.ok(says.includes("Schowany…"), says.join(" | "));
-  assert.ok(W.occluded(W.seeker), `kanapa zasłania szukającego (robot ${W.r.x.toFixed(2)}, ${W.r.z.toFixed(2)})`);
-});
-t("chowanie: sprawdzenie patrzy w stronę szukającego; zasłonięty widok = Schowany…", () => {
-  // kanapa za robotem, a za kanapą (patrząc od szukającego) – szafka blisko robota zasłania widok, gdy patrzy na szukającego
-  const W = hideWorld({ seeker: { x: 0, z: -1.5 }, furn: [{ cls: 57, x: 0, z: 2.0, rad: 0.45 }] });
-  let off = null;
-  const { says, evs } = runHide(W, 70, (res, b) => {
-    if (b.sub === "check" && b.hz.pauseT && off == null) { const q = W.rel({ x: 0, z: -1.5 }); off = q.a; }   // kąt do szukającego w chwili patrzenia
-  });
-  assert.ok(evs.find((e) => e.ev === "hide-check"), "był check");
-  assert.ok(off != null && Math.abs(off) < 25, "patrzy w stronę szukającego (odchyłka " + (off != null ? off.toFixed(0) : "?") + "°)");
-  assert.ok(says.some((x) => /Schowany/.test(x)), says.join(" | "));
-});
-t("chowanie: gdy widok na szukającego jest zasłonięty, od razu „Schowany…”", () => {
-  const b = new Brain({ useMind: false, hfovDeg: 51, driveScale: 0.5 });
-  b.command("hide", 0, 0);
-  let t2 = 0, said = [], yaw = 0;
-  const step = (move) => { if (/Left/.test(move)) yaw += /Slow/.test(move) ? 4 : 8; if (/Right/.test(move)) yaw -= /Slow/.test(move) ? 4 : 8; };
-  for (let i = 0; i < 1400 && b.state === "hide"; i++) {
-    t2 += 50;
-    // brak mebli: eksploracja; podczas sprawdzania (patrzy na szukającego) segmentacja: podłoga tylko 10% kadru
-    const seg = { open: b.sub === "check" ? 0.1 : 0.5, furn: [], t: t2, yaw };
-    const r = b.update({ dets: [], detsFresh: i % 5 === 0, seg, segFresh: true, segOn: true, scan: free, yaw }, t2);
-    if (r.say) said.push(r.say); step(r.move);
-  }
-  assert.ok(said.includes("Schowany…"), said.join(" | "));
-});
-t("chowanie: widać szukającego (nogi w kadrze) = nie schowany, objeżdża i sprawdza znowu", () => {
-  const b = new Brain({ useMind: false, hfovDeg: 51, driveScale: 0.5 });
-  b.command("hide", 0, 0);
-  let t2 = 0, said = [], yaw = 0, checks = 0;
-  for (let i = 0; i < 1400 && b.state === "hide"; i++) {
-    t2 += 50;
-    const inCheck = b.sub === "check" && b.hz && b.hz.pauseT;
-    const dets = inCheck ? [{ cls: CLS.person, cx: 0, h: 0.5, bot: 0.9, yaw }] : [];
-    const seg = { open: 0.1, furn: [], t: t2, yaw };
-    const r = b.update({ dets, detsFresh: i % 5 === 0, seg, segFresh: true, segOn: true, scan: free, yaw }, t2);
-    if (r.say) said.push(r.say);
-    for (const e of b.drainEvents()) if (e.ev === "hide-check") checks++;
-    if (/Left/.test(r.move)) yaw += /Slow/.test(r.move) ? 4 : 8; if (/Right/.test(r.move)) yaw -= /Slow/.test(r.move) ? 4 : 8;
-  }
-  assert.ok(said.includes("Hmm, tu mnie widać…"), said.join(" | "));
-  assert.ok(checks >= 3, "sprawdzał kilka razy: " + checks);
-  assert.ok(said.includes("Schowany… chyba."), said.join(" | "));
-});
-t("segSummary: podłoga od dołu i plama kanapy z kierunkiem", () => {
-  const lw = 20, lh = 20, cls = new Uint8Array(lw * lh), labels = ["wall", "floor", "sofa"];
-  for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) cls[y * lw + x] = y >= 16 ? 1 : (x >= 12 && y >= 8 ? 2 : 0);
-  const s1 = segSummary(cls, lw, lh, labels, new Set([1]));
-  assert.equal(s1.open, 0.2);
-  assert.equal(s1.furn[0].pl, "kanapa");
-  assert.ok(s1.furn[0].cx > 0.3, "kanapa po prawej: " + s1.furn[0].cx);
-  assert.equal(s1.furn[0].bot, 0.8);
 });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

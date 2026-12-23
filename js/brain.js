@@ -1,6 +1,8 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
+import { HideMap, eyeLineCovered, corridorFront } from "./hidemap.js?v=0.8.1";
+
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
   stopDist: 0.45, slowDist: 0.9, rays: 31,
@@ -9,49 +11,15 @@ export const DEFAULTS = {
   confirmHits: 3,         // tyle wykryć celu w ciągu 1,5 s, zanim robot uzna, że naprawdę go widzi
   personNearDist: 0.7,    // m – „jestem przy tobie” (gdy znamy położenie celu w pokoju)
   catNearDist: 0.45,      // m – „mam cię, kocie”
-  hideOpenNear: 0.14,     // chowanie: podłoga do tej części kadru = mebel tuż przed robotem (dojechał)
-  hideOpenMax: 0.3,       // chowanie: patrząc w stronę szukającego podłoga kończy się niżej = coś zasłania (schowany)
+  robotW: 0.2,            // m – szerokość robota (z kołami)
+  robotH: 0.2,            // m – wysokość robota z telefonem: co wisi wyżej (blat, siedzisko), pod tym przejedzie
+  hideStop: 0.28,         // m – przy chowaniu podjeżdża bliżej mebli niż zwykle
   mpsFull: 0.6,           // m/s przy pełnej mocy – do zgrubnej odometrii bez mapy
 };
 export const CLS = { person: 0, cat: 15 };
 
-/* ------------------------- meble do chowania się ------------------------- */
-// detekcja YOLO (COCO): numer klasy -> [nazwa, waga kryjówki]
-export const FURN_COCO = { 56: ["krzesło", 0.5], 57: ["kanapa", 1], 58: ["roślina", 0.4], 59: ["łóżko", 1], 60: ["stół", 0.8] };
-// segmentacja SegFormer (ADE20K): nazwa klasy -> [nazwa po polsku, waga kryjówki]
-export const FURN_SEG = {
-  bed: ["łóżko", 1], sofa: ["kanapa", 1], armchair: ["fotel", 0.9], curtain: ["zasłona", 0.8], table: ["stół", 0.8], "coffee table": ["stolik", 0.8],
-  desk: ["biurko", 0.8], "kitchen island": ["wyspa", 0.7], cabinet: ["szafka", 0.7], wardrobe: ["szafa", 0.7], "chest of drawers": ["komoda", 0.7],
-  bookcase: ["regał", 0.6], box: ["pudło", 0.6], ottoman: ["pufa", 0.6], blanket: ["koc", 0.6], door: ["drzwi", 0.5], chair: ["krzesło", 0.5],
-  shelf: ["półka", 0.5], counter: ["blat", 0.5], bench: ["ławka", 0.5], "swivel chair": ["krzesło", 0.4], stool: ["stołek", 0.4], plant: ["roślina", 0.4],
-  cushion: ["poduszka", 0.4], pillow: ["poduszka", 0.4], basket: ["kosz", 0.4], refrigerator: ["lodówka", 0.3],
-};
-// Streszczenie mapy klas z segmentacji (lw × lh, wiersze od góry):
-//  open – jaka część wysokości kadru (pas środkowy) to ciągła podłoga od dołu: mało = przeszkoda tuż przed robotem,
-//  furn – plamy mebli: nazwa, środek w poziomie cx (-1…1), powierzchnia (część kadru), dół plamy bot (0…1), szerokość w.
-export function segSummary(cls, lw, lh, labels, floorIds) {
-  const cols = [], x0 = Math.floor(lw * 0.35), x1 = Math.max(x0 + 1, Math.ceil(lw * 0.65)), skip = Math.floor(lh * 0.2);
-  for (let x = x0; x < x1; x++) {
-    let y = lh - 1; while (y >= lh - 1 - skip && !floorIds.has(cls[y * lw + x])) y--;   // dół kadru bywa zasłonięty (obudowa, kabel)
-    if (y < lh - 1 - skip) { cols.push(0); continue; }
-    let top = y, gap = 0;
-    for (; y >= 0; y--) { if (floorIds.has(cls[y * lw + x])) { top = y; gap = 0; } else if (++gap > 2) break; }
-    cols.push((lh - top) / lh);
-  }
-  cols.sort((a, b) => a - b);
-  const open = cols[Math.floor(cols.length / 2)] || 0;
-  const acc = new Map(), N = lw * lh;
-  for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
-    const name = labels[cls[y * lw + x]]; if (!FURN_SEG[name]) continue;
-    let a = acc.get(name); if (!a) acc.set(name, (a = { n: 0, sx: 0, maxY: 0, minX: lw, maxX: 0 }));
-    a.n++; a.sx += x; if (y > a.maxY) a.maxY = y; if (x < a.minX) a.minX = x; if (x > a.maxX) a.maxX = x;
-  }
-  const furn = [];
-  for (const [name, a] of acc) if (a.n / N >= 0.03) furn.push({ name, pl: FURN_SEG[name][0], cx: +((a.sx / a.n / lw) * 2 - 1).toFixed(2), area: +(a.n / N).toFixed(3), bot: +((a.maxY + 1) / lh).toFixed(2), w: +((a.maxX - a.minX + 1) / lw).toFixed(2) });
-  furn.sort((a, b) => b.area - a.area);
-  return { open: +open.toFixed(2), furn: furn.slice(0, 5) };
-}
-
+// detekcja YOLO (COCO): numer klasy -> nazwa. Tylko do nazwania kryjówki – o tym, gdzie się da schować, decyduje mapa z głębi.
+export const FURN_COCO = { 56: "krzesło", 57: "kanapa", 58: "roślina", 59: "łóżko", 60: "stół", 72: "lodówka" };
 /* ------------------------- komendy głosowe ------------------------- */
 
 export function normalize(text) {
@@ -133,23 +101,59 @@ export function matchCommand(text, names = []) { return parseCommand(text) || fu
 /* ------------------------- skan przeszkód z mapy głębi (tryb kamery) ------------------------- */
 
 // gray: RGBA (colormap "gray", depthViz "metric"); szarość liniowo w [min, max] metrów.
+// cfg.tiltDeg: + = kamera patrzy w górę; cfg.depthScale: poprawka skali modelu (patrz floorScale).
 export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
-  const [lo, hi] = range, k = (hi - lo) / 255;
-  const th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
-  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360), cx = w / 2, cy = h / 2;
-  const hfov = 2 * Math.atan(w / 2 / f), n = cfg.rays;
-  const rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n);
+  const hfov = 2 * Math.atan(w / 2 / (h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360))), n = cfg.rays, pts = depthPoints(gray, w, h, range, cfg, step);
+  const near = Array.from({ length: n }, () => []), rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n), minN = step > 2 ? 3 : 1;
   let floorPts = 0, obstPts = 0;
-  for (let v = 0; v < h; v += step) for (let u = 0; u < w; u += step) {
-    const d = lo + gray[(v * w + u) * 4] * k; if (!(d > 0.05)) continue;
-    const X = ((u - cx) / f) * d, Y = ((v - cy) / f) * d;
-    const F = d * c + Y * s, D = -d * s + Y * c; if (F <= 0.02) continue;
-    const height = cfg.camHeight - D, dist = Math.hypot(X, F), tol = Math.max(0.05, 0.06 * dist);
-    let bin = Math.round(((Math.atan2(X, F) / (hfov / 2) + 1) / 2) * (n - 1)); bin = Math.max(0, Math.min(n - 1, bin));
-    if (height > tol && height < cfg.obstacleMaxH) { obstPts++; if (dist < rays[bin]) rays[bin] = dist; }
+  for (let i = 0; i < pts.length; i += 3) {
+    const X = pts[i], F = pts[i + 1], height = pts[i + 2], dist = Math.hypot(X, F), tol = Math.max(0.05, 0.07 * dist);
+    const bin = Math.max(0, Math.min(n - 1, Math.round(((Math.atan2(X, F) / (hfov / 2) + 1) / 2) * (n - 1))));
+    if (height > tol && height < cfg.obstacleMaxH) { obstPts++; near[bin].push(dist); }
     else if (Math.abs(height) <= tol) { floorPts++; if (dist > floorFar[bin]) floorFar[bin] = dist; }
   }
-  return summarizeScan(rays, floorFar, hfov, floorPts, obstPts);
+  for (let b = 0; b < n; b++) if (near[b].length >= minN) rays[b] = near[b].sort((p, q) => p - q)[minN - 1];   // pojedynczy zły piksel to nie przeszkoda
+  return { ...summarizeScan(rays, floorFar, hfov, floorPts, obstPts), pts };
+}
+
+// Mapa głębi -> punkty względem robota: trójki (w prawo, w przód, wysokość nad podłogą) w metrach.
+export function depthPoints(gray, w, h, range, cfg = DEFAULTS, step = 4) {
+  const [lo, hi] = range, k = (hi - lo) / 255, sc = cfg.depthScale || 1, th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
+  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360), cx = w / 2, cy = h / 2, out = new Float32Array(Math.ceil(h / step) * Math.ceil(w / step) * 3);
+  let n = 0;
+  for (let v = 0; v < h; v += step) for (let u = 0; u < w; u += step) {
+    const d = (lo + gray[(v * w + u) * 4] * k) * sc; if (!(d > 0.05)) continue;
+    if (u >= step && u + step < w) {   // rozmyta krawędź: punkt „w powietrzu” między bliższą a dalszą rzeczą – pomiń
+      const a = (lo + gray[(v * w + u - step) * 4] * k) * sc, b = (lo + gray[(v * w + u + step) * 4] * k) * sc; if (Math.min(a, b) * 1.1 < d && d * 1.1 < Math.max(a, b)) continue;
+    }
+    const Y = ((v + 0.5 - cy) / f) * d, F = d * c + Y * s; if (F <= 0.02) continue;
+    out[n++] = ((u + 0.5 - cx) / f) * d; out[n++] = F; out[n++] = cfg.camHeight + d * s - Y * c;
+  }
+  return out.subarray(0, n);
+}
+
+// Skala modelu głębi z podłogi: wysokość i pochylenie kamery mówią, jak daleko jest podłoga w dolnych wierszach obrazu.
+// Zwraca prawdziwa/modelowa odległość albo null, gdy na dole kadru nie widać wyraźnie podłogi.
+export function floorScale(gray, w, h, range, cfg = DEFAULTS, step = 4) {
+  const [lo, hi] = range, k = (hi - lo) / 255, th = (cfg.tiltDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
+  const f = h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360), cy = h / 2, B = 60, cnt = new Float32Array(B), gMin = new Float32Array(B).fill(99), gMax = new Float32Array(B);
+  let total = 0;
+  for (let v = Math.floor(h * 0.6); v < h; v += step) {
+    const den = ((v + 0.5 - cy) / f) * c - s; if (den < 0.05) continue;       // promień prawie poziomy – za niepewny
+    const g = cfg.camHeight / den; if (g > 2.6) continue;
+    for (let u = 0; u < w; u += step) {
+      const m = lo + gray[(v * w + u) * 4] * k; if (!(m > 0.05)) continue; total++;
+      const b = Math.round((Math.log(g / m) / Math.LN2 + 3) * 10); if (b < 0 || b >= B) continue;   // co ok. 7%
+      cnt[b]++; if (g < gMin[b]) gMin[b] = g; if (g > gMax[b]) gMax[b] = g;
+    }
+  }
+  if (total < 60) return null;
+  let bi = -1, bs = 0; for (let b = 1; b < B - 1; b++) { const q = cnt[b - 1] + cnt[b] + cnt[b + 1]; if (q > bs) { bs = q; bi = b; } }
+  if (bi < 0 || bs < total * 0.35) return null;
+  // podłoga ma zgodną skalę w wielu wierszach (blisko i daleko); płaska ściana – tylko w kilku
+  if (Math.max(gMax[bi - 1], gMax[bi], gMax[bi + 1]) / Math.min(gMin[bi - 1], gMin[bi], gMin[bi + 1]) < 1.35) return null;
+  const mean = ((bi - 1) * cnt[bi - 1] + bi * cnt[bi] + (bi + 1) * cnt[bi + 1]) / bs;
+  return 2 ** (mean / 10 - 3);
 }
 
 // Skan z punktów 3D (tryb ARCore): punkty przeszkód w świecie -> promienie względem robota.
@@ -211,6 +215,14 @@ export const TRICKS = {
   tilt:   [["turnRight", 180], ["stop", 400], ["turnLeft", 180], ["stop", 100]],
 };
 // rozglądanie: obrót o 30° (wolno), potem postój 1,2 s – detekcja dostaje kilka ostrych klatek z bezruchu
+// Odległość do człowieka z ramki i pochylenia kamery: stopy na podłodze, a gdy ucięte dołem kadru – czubek głowy (~1,7 m).
+export function personDist(d, cfg) {
+  const t = Math.tan(((cfg.vfovDeg || 65) * Math.PI) / 360), tilt = ((cfg.tiltDeg || 0) * Math.PI) / 180, elev = (y) => tilt - Math.atan((2 * y - 1) * t);   // y: 0 góra … 1 dół kadru
+  if (d.bot != null && d.bot < 0.96) { const e = -elev(d.bot); if (e > 0.035) return Math.max(0.5, Math.min(4, cfg.camHeight / Math.tan(e))); }
+  const top = d.bot != null ? d.bot - d.h : 1 - d.h;
+  if (top > 0.02) { const e = elev(top); if (e > 0.17) return Math.max(0.5, Math.min(4, (1.7 - cfg.camHeight) / Math.tan(e))); }
+  return top <= 0.02 ? 0.9 : 1.5;
+}
 const wrapDeg = (a) => { a = ((a + 180) % 360 + 360) % 360 - 180; return a; };
 const SEEN_MS = 1200, SEARCH_STEP = 30, SEARCH_PAUSE = 1200, MIND_TIMEOUT = 45000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -229,7 +241,7 @@ export class Brain {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
     this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
-    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null;
+    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null; this.un = null; this.stalls = [];
   }
   // zdarzenia do logu (np. znalezione kryjówki) – aplikacja je odbiera i zapisuje
   drainEvents() { const e = this.events || []; this.events = []; return e; }
@@ -309,6 +321,7 @@ export class Brain {
     const visible = this.target && now - this.target.t < SEEN_MS ? this.target : null;
     const tour = !!(this.map && inp.pose);
 
+    if (this.state !== "idle" && this.state !== "hidden" && !(this.state === "hide" && !tour)) { const r = this.unstick(ctx, visible); if (r) return r; }
     switch (this.state) {
       case "idle": case "hidden": {
         if (this.state === "hidden" && (inp.dets || []).some((d) => d.cls === CLS.person && d.h > 0.6)) { this.state = "idle"; return out("stop", "Znalazłeś mnie!"); }
@@ -372,7 +385,7 @@ export class Brain {
         if (this.sub === "approach" || this.sub === "toLastSeen" || this.sub === "reacquire") this.sub = null;   // zgubiony cel -> szukamy dalej
         return this.search(ctx, tour);
       }
-      case "hide": return tour ? this.hide(ctx, tour) : this.hideLocal(ctx);
+      case "hide": return tour ? this.hide(ctx, tour) : this.map ? out("stop") : this.hideLocal(ctx);
       case "goto": {
         if (!tour) return out("stop", "Nie mam mapy – włącz tryb z mapą.", true);
         if (now - this.t0 > 120000) return out("stop", "Nie mogę tam dojechać.", true);
@@ -544,146 +557,172 @@ export class Brain {
     return out("stop");
   }
 
-  /* ---------- chowanie się bez mapy ----------
-     1. odwróć się od szukającego, 2. rozejrzyj się (3 kierunki) i zbierz meble z detekcji i segmentacji,
-     3. jedź do najlepszego mebla, 4. obróć się w stronę szukającego i sprawdź, czy coś zasłania widok
-     (blisko kończąca się podłoga, nikogo w kadrze); jeśli nie – objedź mebel kawałek i sprawdź znowu. */
+  /* ---------- utknięcie: silniki pracują, a robot się nie rusza (inp.stalled: "drive" | "turn", patrz stall.js) ----------
+     Stop, kawałek do tyłu i inna droga; przy trzecim razie w 25 s poddaje się i staje na dobre. */
+  unstick(ctx, visible = null) {
+    const { now, inp, out } = ctx;
+    if (inp.stalled && !this.un) {
+      this.stalls = this.stalls.filter((t) => now - t < 25000); this.stalls.push(now);
+      this.ev("stall", { kind: inp.stalled, state: this.state, sub: this.sub, n: this.stalls.length });
+      if (this.state === "manual" || this.state === "trick") return out("stop", "Coś mnie blokuje.", true);
+      if (visible && this.state !== "hide" && visible.h > 0.6 && inp.stalled === "drive") return out("stop", this.state === "chase" ? "Mam cię, kocie!" : "Jestem!", true);   // oparł się o cel
+      if (this.stalls.length >= 3) { this.state = "idle"; this.sub = null; this.final = null; return out("stop", "Utknąłem!"); }
+      this.un = { t: now, kind: inp.stalled, dir: ctx.freerTurn() === "turnLeft" ? "turnLeftSlow" : "turnRightSlow" };
+      if (this.hz && this.state === "hide") {   // odometria liczyła jazdę, której nie było: cofnij ją i zapisz przeszkodę na mapie
+        const hz = this.hz; if (inp.stalled === "drive") { const q = hz.hist.find((a) => now - a.t <= 1100); if (q) { hz.odo = { x: q.x, z: q.z }; hz.speedK = this.speedK = q.k; } hz.moved = 0; hz.map.stamp(hz.odo.x, hz.odo.z, ctx.yaw, this.cfg.robotW / 2 + 0.06); }
+        hz.blockT = hz.backT = 0;
+      } else if (this.map && inp.pose && inp.stalled === "drive") { this.stampAhead(inp.pose, 0.18, 0.12); this.path = null; this.planT = -1e9; this.seg = null; }
+    }
+    if (!this.un) return null;
+    const el = now - this.un.t; this.detail = "coś mnie blokuje";
+    if (el < 150) return out("stop");
+    if (el < 650) return out("back");
+    if (el < 1250 && this.un.kind === "drive" && !this.map && this.state !== "hide") return out(this.un.dir);
+    this.un = null; if (this.hz) this.hz.planT = -1e9;
+    return out("stop");
+  }
+
+  /* ---------- chowanie się bez ARCore ----------
+     1. rozejrzyj się dookoła (5 kierunków) i zbuduj z głębi małą mapę okolicy,
+     2. wybierz miejsce, w którym robot się mieści, a coś zasłania go przed oczami szukającego (mebel, ściana, róg),
+        albo – gdy takiego nie ma – chociaż pod czymś (krzesło, stół),
+     3. jedź tam, po drodze poprawiając mapę i wybór, 4. spójrz w stronę szukającego i sprawdź, czy naprawdę coś zasłania. */
   hideLocal(ctx) {
-    const { now, inp, yaw, out } = ctx, cfg = this.cfg, half = (cfg.hfovDeg || 51) / 2;
+    const { now, inp, yaw, out } = ctx, cfg = this.cfg;
     let hz = this.hz;
     if (!hz) {
-      hz = this.hz = { odo: { x: 0, z: 0 }, lastT: now, tries: 0, cands: [], pauseT: 0, seeker: null, seekerDet: false };
-      this.setSeeker(inp, yaw); this.sub = "turnAway"; this.phaseT = now;
+      hz = this.hz = { map: new HideMap({ robotH: cfg.robotH, camH: cfg.camHeight }), odo: { x: 0, z: 0 }, hist: [], lastT: now, tries: 0, pauseT: 0, seeker: null, seekerDet: false, scoutI: 0, scouts: 0, spot: null, planT: -1e9, depthN: 0, blockT: 0, moved: 0, speedK: this.speedK || 1, aligned: 0 };
+      this.setSeeker(inp, yaw); this.sub = "scout"; this.phaseT = now;
+      const side = ctx.scan && ctx.scan.rightFree > ctx.scan.leftFree ? 1 : -1;   // w którą stronę zacząć obrót
+      hz.offs = [100, 50, 0, -50, -100].map((a) => a * side);
       this.ev("hide-start", { seeker: { ...hz.seeker }, fromDet: hz.seekerDet });
     }
     // zgrubna odometria: ostatnie polecenie silników × czas, kierunek z żyroskopu
     const dt = Math.min(0.3, (now - hz.lastT) / 1000); hz.lastT = now;
     const m = this.prevOut ? this.prevOut.motors || MOVES[this.prevOut.move] || MOVES.stop : MOVES.stop;
     const p = ((m.l + m.r) / 2) * (cfg.driveScale || 0.5);
-    const sp = Math.abs(p) < 0.02 ? 0 : Math.sign(p) * cfg.mpsFull * (0.25 + 0.75 * Math.min(1, Math.abs(p)));
+    const sp = Math.abs(p) < 0.02 ? 0 : Math.sign(p) * cfg.mpsFull * hz.speedK * (0.25 + 0.75 * Math.min(1, Math.abs(p))); hz.moved += Math.abs(sp) * dt; this.speedK = hz.speedK;
     const yr = (yaw * Math.PI) / 180; hz.odo.x -= Math.sin(yr) * sp * dt; hz.odo.z -= Math.cos(yr) * sp * dt;
-    if (now - this.t0 < 3000 && inp.detsFresh !== false) this.setSeeker(inp, yaw, true);   // na starcie poprawiaj, gdzie stoi szukający
+    hz.hist.push({ t: now, x: hz.odo.x, z: hz.odo.z, yaw, k: hz.speedK }); if (hz.hist.length > 60) hz.hist.shift();
+    if (inp.detsFresh !== false) { this.setSeeker(inp, yaw, true); this.addFurniture(inp); }   // szukający się rusza – poprawiaj, gdzie jest
+    // nowa klatka głębi -> mapa (z miejsca i kierunku z chwili zdjęcia; w szybkim obrocie obraz jest rozmazany – pomijamy)
+    if (inp.depthFresh && inp.depth) {
+      const D = inp.depth, h = hz.hist.reduce((a, q) => (Math.abs(q.t - D.t) < Math.abs(a.t - D.t) ? q : a), hz.hist[0]);
+      if (!(D.rate > 60) && hz.depthN > 6 && hz.moved > 0.12) {   // w drodze: popraw przejechaną odległość wg mapy ze startu i naucz się prawdziwej prędkości
+        const sh = hz.map.align(D.pts, h.x, h.z, D.yaw);
+        if (sh != null) {
+          const a = (D.yaw * Math.PI) / 180, k = 0.6 * sh; hz.odo.x -= Math.sin(a) * k; hz.odo.z -= Math.cos(a) * k; for (const q of hz.hist) { q.x -= Math.sin(a) * k; q.z -= Math.cos(a) * k; }
+          hz.speedK = Math.max(0.5, Math.min(1.8, hz.speedK * (1 + 0.5 * Math.max(-0.5, Math.min(0.5, sh / Math.max(0.25, hz.moved)))))); hz.moved = 0; hz.aligned++;
+        }
+      }
+      if (!(D.rate > 60)) { hz.map.integrate(D.pts, h.x, h.z, D.yaw, cfg.hfovDeg || 51, { seeker: hz.seekerDet ? hz.seeker : null, people: D.people || [] }); hz.depthN++; hz.lastDepth = D; hz.front = corridorFront(D.pts, cfg.robotW / 2 + 0.02, cfg.robotH + 0.03); }
+    }
     const seekerB = () => this.bearingTo(hz.seeker), away = () => seekerB() + 180;
-    const turnTo = (b, tol = 10, fast = false) => {
+    const turnTo = (b, tol = 10) => {
       const e = -wrapDeg(b - yaw); if (Math.abs(e) <= tol) return null;   // e > 0: cel po prawej
-      const big = fast && Math.abs(e) > 45;
+      const big = Math.abs(e) > 60;
       return e > 0 ? (big ? "turnRight" : "turnRightSlow") : (big ? "turnLeft" : "turnLeftSlow");
     };
-    const finish = (say) => { this.ev("hide-end", { say, odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], tries: hz.tries }); return out("stop", say, true); };
-    if (now - this.t0 > 60000) return finish("Schowany… chyba.");
+    const odo = () => [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)];
+    const finish = (say) => { this.ev("hide-end", { say, odo: odo(), tries: hz.tries, speedK: +hz.speedK.toFixed(2), aligned: hz.aligned, sec: Math.round((now - this.t0) / 1000), map: hz.map.ascii(hz.odo, hz.seeker, hz.spot) }); return out("stop", say, true); };
+    const plan = () => {
+      hz.planT = now; hz.planN = hz.depthN; hz.spot = hz.map.best(hz.odo, hz.seeker, { keep: hz.spot, radius: cfg.robotW / 2 + 0.05, only: hz.only }); return hz.spot;
+    };
+    const good = (s) => s && (s.hidden >= 0.6 || s.under);
+    // nic mnie nie zasłoni: ostatnia deska ratunku – chociaż pod krzesło czy stół, jeśli jest w pobliżu
+    const giveUp = () => {
+      hz.only = "under"; const s = plan(); this.logSpot("hide-last", s);
+      if (!s) return finish("Nie mam się gdzie schować!");
+      if (Math.hypot(s.x - hz.odo.x, s.z - hz.odo.z) < 0.25) return finish("Schowany… chyba.");
+      hz.last = true; this.sub = "go"; this.phaseT = now; return out("stop", this.spotSay(s));
+    };
+    if (now - this.t0 > 80000) return finish("Schowany… chyba.");
+    { const was = !!this.un, r = this.unstick(ctx); if (r) return r; if (was) hz.planN = -1; }
 
-    if (this.sub === "turnAway") {
-      this.detail = "odwracam się";
-      const mv = turnTo(away(), 15, true);
-      if (mv && now - this.phaseT < 5000) return out(mv);
-      this.sub = "scout"; this.phaseT = now; hz.scoutI = 0; hz.scoutBase = away(); hz.pauseT = 0;
-    }
-    if (this.sub === "scout") {        // rozejrzyj się: prosto (od szukającego), 50° w lewo, 50° w prawo
-      const offs = [0, 50, -50];
+    if (this.sub === "scout") {        // obrót z 5 przystankami; na każdym czekaj na 2 ostre klatki głębi
       this.detail = "szukam kryjówki";
-      if (hz.scoutI < offs.length) {
-        if (!hz.pauseT) { const mv = turnTo(hz.scoutBase + offs[hz.scoutI], 8); if (mv && now - this.phaseT < 4000) return out(mv); hz.pauseT = now; }
-        if (now - hz.pauseT > 300) this.collect(inp, hz.pauseT + 250);
-        if (now - hz.pauseT < 1200) return out("stop");
+      if (hz.scoutI < hz.offs.length) {
+        if (!hz.pauseT) { const mv = turnTo(away() + hz.offs[hz.scoutI], 10); if (mv && now - this.phaseT < 5000) return out(mv); hz.pauseT = now; hz.pauseN = hz.depthN; }
+        const el = now - hz.pauseT;
+        if (el < 400 || (hz.depthN - hz.pauseN < 3 && el < 1600)) return out("stop");
         hz.pauseT = 0; hz.scoutI++; this.phaseT = now; return out("stop");
       }
-      const best = this.pickCand(away(), seekerB());
-      this.ev("hide-scout", { cands: hz.cands.map((c) => [c.pl, Math.round(c.bearing), +c.score.toFixed(2), c.src]), pick: best ? best.pl : null });
-      hz.cands = [];
-      if (best) { hz.spot = { ...best, seenT: now, close: false }; this.sub = "go"; this.phaseT = now; return out("stop", `Kryjówka: ${best.pl}!`); }
-      this.sub = "explore"; this.phaseT = now; hz.exploreB = away();
-      return out("stop");
+      hz.scouts++;
+      const s = plan(); this.logSpot("hide-plan", s);
+      if (good(s)) { this.sub = "go"; this.phaseT = now; return out("stop", this.spotSay(s)); }
+      if (hz.scouts >= 3 || !s) return giveUp();
+      this.sub = "explore"; this.phaseT = now; return out("stop");   // stąd nic nie widać: odjedź dalej i rozejrzyj się znowu
     }
-    if (this.sub === "go") {           // jazda do mebla, kierunek z żyroskopu, poprawiany, gdy mebel znów widać
-      const sp2 = hz.spot; this.detail = `jadę: ${sp2.pl}`;
-      this.trackSpot(inp, sp2, now);
-      const el = now - this.phaseT, seg = inp.seg && inp.segFresh ? inp.seg : null;
-      if (seg && seg.open < cfg.hideOpenNear && Math.abs(wrapDeg(sp2.bearing - yaw)) < half) sp2.close = true;
-      if (sp2.close || ctx.blocked || el > 18000 || (el > 6000 && now - sp2.seenT > 6000)) {
-        // mebel ok. 0,7 m przed robotem (środek); bok objazdu: wolniejsza strona wg skanu
-        const r0 = (yaw * Math.PI) / 180;
-        hz.F = { x: hz.odo.x - Math.sin(r0) * 0.7, z: hz.odo.z - Math.cos(r0) * 0.7 };
-        hz.side = ctx.scan && ctx.scan.rightFree > ctx.scan.leftFree ? -1 : 1;
-        const infront = Math.abs(wrapDeg(yaw - away())) < 60;   // mebel leży „od szukającego” = stoję przed nim, na widoku
-        this.ev("hide-arrived", { spot: sp2.pl, why: sp2.close ? "blisko" : ctx.blocked ? "przeszkoda" : "czas", odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], F: [+hz.F.x.toFixed(2), +hz.F.z.toFixed(2)], seeker: [hz.seeker.x, hz.seeker.z], infront });
-        if (infront) { this.startBehind(1.1); this.phaseT = now; return out("stop", `Chowam się za: ${sp2.pl}!`); }
-        this.sub = "check"; this.phaseT = now; hz.pauseT = 0; return out("stop");
+    if (this.sub === "go" || this.sub === "explore") {
+      if (hz.planN !== hz.depthN && now - hz.planT > 500) {   // nowa głębia: mapa mogła się zmienić
+        const old = hz.spot, s = plan();
+        if (!s && hz.last) return finish("Nie mam się gdzie schować!");
+        if (!s) { this.sub = "check"; this.phaseT = now; hz.pauseT = 0; return out("stop"); }
+        if (this.sub === "explore" && good(s)) { this.logSpot("hide-plan", s); this.sub = "go"; this.phaseT = now; return out("stop", this.spotSay(s)); }
+        if (this.sub === "go" && !good(s)) { this.logSpot("hide-lost", s); hz.scoutI = 0; hz.pauseT = 0; this.sub = hz.scouts >= 3 ? "check" : "scout"; this.phaseT = now; return out("stop"); }
+        if (old && Math.hypot(old.x - s.x, old.z - s.z) > 0.4) this.logSpot("hide-replan", s);
       }
-      return out(this.driveToward(sp2.bearing, ctx, 0.45));
-    }
-    if (this.sub === "explore") {      // nie widać mebli: jedź od szukającego, potem sprawdź
-      this.detail = "szukam zakamarka";
-      if (ctx.blocked || now - this.phaseT > 3500) { this.sub = "check"; this.phaseT = now; hz.pauseT = 0; return out("stop"); }
-      return out(this.driveToward(hz.exploreB, ctx, 0.35));
+      const s = hz.spot, el = now - this.phaseT; this.detail = this.sub === "go" ? "jadę do kryjówki" : "szukam zakamarka";
+      const d = Math.hypot(s.x - hz.odo.x, s.z - hz.odo.z);
+      if (d < 0.08 || el > 30000) {
+        this.ev("hide-arrived", { odo: odo(), d: +d.toFixed(2) });
+        if (hz.last) return finish("Schowany… chyba.");
+        this.sub = this.sub === "go" ? "check" : "scout"; hz.scoutI = 0; this.phaseT = now; hz.pauseT = 0; return out("stop");
+      }
+      // stoję przed czymś, przez co mapa kazała jechać: dopisz przeszkodę, cofnij kawałek i wybierz drogę od nowa
+      if (hz.backT) { if (now - hz.backT < 450) return out("back"); hz.backT = 0; plan(); return out("stop"); }
+      const t = this.pathTarget(s.path, 0.25), b = this.bearingTo(t), err = Math.abs(wrapDeg(b - yaw));
+      if (hz.front < cfg.hideStop && err < 20) {
+        if (!hz.blockT) hz.blockT = now;
+        if (now - hz.blockT > 700) { hz.map.stamp(hz.odo.x, hz.odo.z, yaw, Math.max(0.18, hz.front)); hz.blockT = 0; hz.backT = now; }
+        return out("stop");
+      }
+      hz.blockT = 0;
+      return out(this.driveToward(b, { ...ctx, blocked: false }, 0.42));
     }
     if (this.sub === "check") {        // obróć się w stronę szukającego i popatrz
       this.detail = "czy mnie widać?";
-      if (!hz.pauseT) { const mv = turnTo(seekerB(), 10); if (mv && now - this.phaseT < 5000) return out(mv); hz.pauseT = now; hz.personSeen = 0; }
-      const el = now - hz.pauseT, since = hz.pauseT + 200;
-      if (el > 300 && inp.detsFresh !== false && (inp.dets || []).some((d) => d.cls === CLS.person && d.h > 0.15 && (d.bot == null || d.bot > 0.7))) hz.personSeen++;   // widać nogi = otwarty widok
-      const seg = inp.seg && inp.seg.t >= since ? inp.seg : null;
-      if (el < 1000 || (!seg && el < (inp.segOn ? 2500 : 1200))) return out("stop");   // ok. 3 klatki detekcji na człowieka
-      const open = seg ? seg.open : null, front = ctx.scan ? ctx.scan.front : Infinity;
-      // zasłonięte: podłoga kończy się nisko (mebel/ściana tuż przed robotem); albo trochę dalej, jeśli wcześniej
-      // naprawdę widziałem szukającego, a teraz – patrząc tam, gdzie stoi – nie widzę go wcale
-      const strong = seg ? open < cfg.hideOpenMax : front < 0.8, weak = seg ? open < cfg.hideOpenMax * 1.5 : front < 1.6;
-      const hidden = hz.personSeen === 0 && (strong || (weak && hz.seekerDet));
-      this.ev("hide-check", { open, front: Number.isFinite(front) ? +front.toFixed(2) : null, person: hz.personSeen, strong, weak, hidden, try: hz.tries, odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], seekerB: Math.round(seekerB()), yaw: Math.round(yaw) });
-      if (hidden) return finish("Schowany…");
-      if (++hz.tries > 4) return finish("Schowany… chyba.");
-      if (hz.F && hz.tries <= 2) {   // jest mebel: objedź go na drugą stronę (od szukającego); za drugim razem drugim bokiem i dalej
-        if (hz.tries === 2) hz.side = -hz.side;
-        this.startBehind(hz.tries === 2 ? 1.3 : 1.1); this.phaseT = now; return out("stop", "Hmm, tu mnie widać…");
-      }
-      // widać mnie: przejedź kawałek w bok i od szukającego (objeżdżanie mebla), co drugi raz rozejrzyj się od nowa
-      if (!hz.side) hz.side = ctx.scan && ctx.scan.leftFree > ctx.scan.rightFree ? 1 : -1;   // +1 = w lewo od kierunku „od szukającego”
-      if (hz.tries === 3) { hz.F = null; this.sub = "scout"; this.phaseT = now; hz.scoutI = 0; hz.scoutBase = away(); hz.pauseT = 0; return out("stop", "Hmm, tu mnie widać…"); }
-      this.sub = "around"; this.phaseT = now; hz.aroundB = away() + hz.side * 55; hz.pauseT = 0;
-      return out("stop", "Hmm, tu mnie widać…");
-    }
-    if (this.sub === "behind") {       // objazd mebla po punktach z odometrii: obok mebla -> za róg -> za mebel
-      this.detail = "za mebel";
-      const w = hz.wps[hz.wi], el = now - this.phaseT, d = Math.hypot(w.x - hz.odo.x, w.z - hz.odo.z);
-      if (!hz.wpT) hz.wpT = 2500 + Math.min(7000, (d / 0.12) * 1000);   // limit czasu wg odległości (gdyby robot jechał wolniej, niż zakładam)
-      if (d < 0.15 || el > hz.wpT || (ctx.blocked && el > 500)) {
-        hz.wpT = 0;
-        hz.wi++; this.phaseT = now;
-        if (hz.wi >= hz.wps.length) { this.sub = "check"; hz.pauseT = 0; }
-        return out("stop");
-      }
-      return out(this.driveToward(this.bearingTo(w), ctx, 0.35));
-    }
-    if (this.sub === "around") {
-      this.detail = "objeżdżam";
-      const el = now - this.phaseT;
-      if (ctx.blocked && el > 300) hz.aroundB += hz.side * 30;   // ściana/mebel: skręcaj dalej w tę samą stronę
-      if (el > 2500) { this.sub = "check"; this.phaseT = now; hz.pauseT = 0; return out("stop"); }
-      return out(this.driveToward(hz.aroundB, ctx, 0.35));
+      if (!hz.pauseT) { const mv = turnTo(seekerB(), 8); if (mv && now - this.phaseT < 6000) return out(mv); hz.pauseT = now; hz.pauseN = hz.depthN; hz.personSeen = 0; }
+      const el = now - hz.pauseT;
+      if (el > 350 && inp.detsFresh !== false && (inp.dets || []).some((d) => d.cls === CLS.person && d.h > 0.15)) hz.personSeen++;
+      if (el < 1100 || (hz.depthN - hz.pauseN < 2 && el < 2500)) return out("stop");
+      const D = hz.lastDepth, dist = Math.hypot(hz.seeker.x - hz.odo.x, hz.seeker.z - hz.odo.z);
+      const cov = D ? eyeLineCovered(D.pts, -wrapDeg(seekerB() - D.yaw), dist, cfg.camHeight) : null;
+      const hidden = hz.personSeen === 0 && cov != null && cov >= 0.6, under = !!(hz.spot && hz.spot.under);
+      this.ev("hide-check", { cov: cov == null ? null : +cov.toFixed(2), person: hz.personSeen, hidden, under, try: hz.tries, odo: odo(), dist: +dist.toFixed(2), seekerB: Math.round(seekerB()), yaw: Math.round(yaw) });
+      if (hidden) return finish(under ? "Schowany… chyba." : "Schowany…");   // pod stołem czy krzesłem zwykle coś jednak wystaje
+      hz.map.markExposed(hz.odo.x, hz.odo.z); if (hz.personSeen) hz.map.clearLine(hz.odo.x, hz.odo.z, hz.seeker);
+      if (under) hz.only = "behind";   // pod krzesłem widać – sprawdź jeszcze, czy jest coś, co zasłania naprawdę
+      if (++hz.tries >= 5) return giveUp();
+      const s = plan(); this.logSpot("hide-plan", s);
+      if (good(s)) { this.sub = "go"; this.phaseT = now; return out("stop", "Hmm, tu mnie widać…"); }
+      if (hz.scouts >= 3) return giveUp();
+      this.sub = "scout"; hz.scoutI = 0; hz.pauseT = 0; this.phaseT = now; return out("stop", "Hmm, tu mnie widać…");
     }
     return out("stop");
   }
-  // punkty objazdu mebla F tak, żeby stanął między robotem a szukającym: obok, za róg, za środek (D m za środkiem mebla)
-  startBehind(D) {
-    const hz = this.hz, S = hz.seeker, F = hz.F;
-    let ux = F.x - S.x, uz = F.z - S.z; const n = Math.hypot(ux, uz) || 1; ux /= n; uz /= n;
-    const lx = uz * hz.side, lz = -ux * hz.side;   // bok (side +1 = w lewo patrząc od szukającego)
-    hz.wps = [
-      { x: F.x + lx * 0.85, z: F.z + lz * 0.85 },
-      { x: F.x + ux * D + lx * 0.6, z: F.z + uz * D + lz * 0.6 },
-      { x: F.x + ux * D, z: F.z + uz * D },
-    ];
-    hz.wi = 0; this.sub = "behind";
-    this.ev("hide-behind", { side: hz.side, D, wps: hz.wps.map((p) => [+p.x.toFixed(2), +p.z.toFixed(2)]) });
+  spotSay(s) { const n = this.hz.map.nameFor(s, this.hz.seeker); return s.hidden < 0.6 && s.under ? `Chowam się pod: ${n || "tym czymś"}!` : n ? `Chowam się za: ${n}!` : "Chowam się za rogiem!"; }
+  logSpot(type, s) { const hz = this.hz; this.ev(type, { spot: s ? [+s.x.toFixed(2), +s.z.toFixed(2)] : null, ...(s ? { hidden: s.hidden, under: s.under, len: +s.len.toFixed(1), unknown: s.unknown, score: +s.score.toFixed(2), name: hz.map.nameFor(s, hz.seeker) } : {}), odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], seeker: [hz.seeker.x, hz.seeker.z], depthN: hz.depthN }); }
+  // punkt na trasie ok. look metrów przed robotem
+  pathTarget(path, look) {
+    const o = this.hz.odo; let bi = 0, bd = Infinity;
+    path.forEach((q, i) => { const d = Math.hypot(q.x - o.x, q.z - o.z); if (d < bd) { bd = d; bi = i; } });
+    for (let i = bi; i < path.length; i++) if (Math.hypot(path[i].x - o.x, path[i].z - o.z) >= look) return path[i];
+    return path[path.length - 1];
   }
-  // gdzie stoi szukający: z największego człowieka w kadrze (kierunek + odległość z wysokości ramki), inaczej ~1,5 m przed robotem
+  // gdzie stoi szukający: z największego człowieka w kadrze (kierunek + odległość z położenia stóp albo głowy), inaczej ~1,5 m przed robotem
   setSeeker(inp, yaw, onlyDet = false) {
-    const hz = this.hz, half = (this.cfg.hfovDeg || 51) / 2;
+    const hz = this.hz, cfg = this.cfg, half = (cfg.hfovDeg || 51) / 2;
     const ps = (inp.dets || []).filter((d) => d.cls === CLS.person).sort((a, b) => b.h - a.h)[0];
-    let b = yaw, dist = 1.5;
-    if (ps) { b = (ps.yaw != null && inp.yawOk !== false ? ps.yaw : yaw) - ps.cx * half; dist = Math.max(0.6, Math.min(5, 1.2 / Math.max(0.1, ps.h))); }
-    else if (onlyDet) return;
-    const r = (b * Math.PI) / 180;
-    hz.seeker = { x: +(hz.odo.x - Math.sin(r) * dist).toFixed(2), z: +(hz.odo.z - Math.cos(r) * dist).toFixed(2) }; hz.seekerDet = !!ps;
+    if (!ps && onlyDet) return;
+    const b = ps ? (ps.yaw != null && inp.yawOk !== false ? ps.yaw : yaw) - ps.cx * half : yaw, dist = ps ? personDist(ps, cfg) : 1.5, r = (b * Math.PI) / 180;
+    const S = { x: hz.odo.x - Math.sin(r) * dist, z: hz.odo.z - Math.cos(r) * dist }, err = ps ? 0.12 + 0.07 * dist * dist : 1.5;   // z daleka odległość jest zgadywana dużo gorzej
+    // ten sam kierunek co dotąd: uśrednij wg pewności (raz dobrze zmierzone z bliska nie psuje się z daleka); inny kierunek = szukający się przeniósł
+    if (hz.seeker && hz.seekerDet && Math.abs(wrapDeg(b - this.bearingTo(hz.seeker))) < 15 && Math.hypot(S.x - hz.seeker.x, S.z - hz.seeker.z) < 1.5) {
+      const w = Math.max(0.02, Math.min(0.5, hz.seekerErr ** 2 / (hz.seekerErr ** 2 + err ** 2)));
+      S.x = hz.seeker.x + w * (S.x - hz.seeker.x); S.z = hz.seeker.z + w * (S.z - hz.seeker.z); hz.seekerErr = Math.max(0.12, Math.min(hz.seekerErr, err));
+    } else hz.seekerErr = err;
+    hz.seeker = { x: +S.x.toFixed(2), z: +S.z.toFixed(2) }; hz.seekerDet = !!ps;
   }
   // kierunek (° jak yaw) z bieżącej pozycji odometrii do punktu
   bearingTo(pt) {
@@ -691,42 +730,10 @@ export class Brain {
     const b = (Math.atan2(-dx, -dz) * 180) / Math.PI, y = this.lastYaw || 0;
     return y + wrapDeg(b - y);
   }
-  // meble widoczne w tej chwili (świeże wyniki) -> kandydaci na kryjówkę; ten sam kierunek (±20°) = ten sam kandydat
-  collect(inp, since) {
-    const hz = this.hz, half = (this.cfg.hfovDeg || 51) / 2, add = (c) => {
-      const o = hz.cands.find((q) => Math.abs(wrapDeg(q.bearing - c.bearing)) < 20);
-      if (!o) hz.cands.push(c); else if (c.score > o.score) Object.assign(o, c);
-    };
-    if (inp.detsFresh !== false) for (const d of inp.dets || []) {
-      const f = FURN_COCO[d.cls]; if (!f || d.yaw == null) continue;
-      add({ pl: f[0], cls: d.cls, bearing: d.yaw - d.cx * half, score: f[1] * (0.4 + Math.min(1, d.h)), src: "det" });
-    }
-    if (inp.seg && inp.segFresh && inp.seg.t >= since && inp.seg.yaw != null)
-      for (const f of inp.seg.furn || []) add({ pl: f.pl, name: f.name, bearing: inp.seg.yaw - f.cx * half, score: (FURN_SEG[f.name] || ["", 0.4])[1] * (0.4 + Math.min(1, f.area * 2.5)), src: "seg" });
-  }
-  // najlepszy kandydat: duży, dobry mebel, w stronę „od szukającego”; nic w stronę szukającego (±70°)
-  pickCand(awayB, seekB) {
-    let best = null, bs = 0.25;
-    for (const c of this.hz.cands) {
-      if (Math.abs(wrapDeg(c.bearing - seekB)) < 70) continue;
-      const sc = c.score * (1 - 0.5 * Math.min(1, Math.abs(wrapDeg(c.bearing - awayB)) / 120));
-      if (sc > bs) { bs = sc; best = { ...c, score: sc }; }
-    }
-    return best;
-  }
-  // w czasie jazdy: ten sam mebel znów widoczny -> popraw kierunek; jego dół przy dolnej krawędzi kadru -> dojechałem
-  trackSpot(inp, s, now) {
-    const half = (this.cfg.hfovDeg || 51) / 2, near = (b) => Math.abs(wrapDeg(b - s.bearing)) < 25;
-    if (inp.detsFresh !== false) for (const d of inp.dets || []) {
-      const f = FURN_COCO[d.cls]; if (!f || d.yaw == null || (s.cls != null && d.cls !== s.cls)) continue;
-      const b = d.yaw - d.cx * half; if (!near(b)) continue;
-      s.bearing += 0.5 * wrapDeg(b - s.bearing); s.seenT = now; if (d.bot >= 0.97 && d.h >= 0.55) s.close = true;
-    }
-    if (inp.seg && inp.segFresh && inp.seg.yaw != null) for (const f of inp.seg.furn || []) {
-      if (s.name && f.name !== s.name && f.pl !== s.pl) continue;
-      const b = inp.seg.yaw - f.cx * half; if (!near(b)) continue;
-      s.bearing += 0.5 * wrapDeg(b - s.bearing); s.seenT = now; if (f.bot >= 0.95 && f.area >= 0.35) s.close = true;
-    }
+  // meble z detekcji -> nazwy na mapie („Chowam się za: kanapa!”)
+  addFurniture(inp) {
+    const hz = this.hz, half = (this.cfg.hfovDeg || 51) / 2;
+    for (const d of inp.dets || []) if (FURN_COCO[d.cls] && d.yaw != null && Math.abs(d.cx) < 0.8) hz.map.addLabel(FURN_COCO[d.cls], hz.odo.x, hz.odo.z, d.yaw - d.cx * half);
   }
   // jazda w kierunku b (° jak yaw): duży błąd – wolny obrót w miejscu, mały – łagodny łuk (dokładne moce kół)
   driveToward(b, ctx, vMax = 0.35) {

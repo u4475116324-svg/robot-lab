@@ -1,0 +1,113 @@
+// Symulator mieszkania 3D do testów: prostopadłościany, kamera robota (wysokość, pochylenie, pole widzenia jak w telefonie),
+// głębia jako obraz szarości z błędną skalą, szumem i kwantyzacją – dokładnie to, co dostaje robot. yaw° w lewo, 0 = patrzy w -z.
+import { Brain, CLS, floorScan, floorScale } from "../js/brain.js";
+import { StallGuard } from "../js/stall.js";
+const D2R = Math.PI / 180, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
+export const box = (x0, x1, z0, z1, y0, y1, name = "") => ({ x0, x1, z0, z1, y0, y1, name });
+export function chair(x, z, r = 0.2) { const L = 0.02, b = [box(x - r, x + r, z - r, z + r, 0.43, 0.47, "krzesło"), box(x - r, x + r, z + r - 0.03, z + r, 0.47, 0.9, "krzesło")];
+  for (const a of [-1, 1]) for (const c of [-1, 1]) b.push(box(x + a * r - L, x + a * r + L, z + c * r - L, z + c * r + L, 0, 0.43, "noga")); return b; }
+export function table(x0, x1, z0, z1, h = 0.74) { const L = 0.03, b = [box(x0, x1, z0, z1, h - 0.04, h, "stół")]; for (const x of [x0 + L, x1 - L]) for (const z of [z0 + L, z1 - L]) b.push(box(x - L, x + L, z - L, z + L, 0, h, "noga")); return b; }
+export const room = (x0, x1, z0, z1) => [box(x0 - 0.1, x0, z0, z1, 0, 2.5, "ściana"), box(x1, x1 + 0.1, z0, z1, 0, 2.5, "ściana"), box(x0, x1, z0 - 0.1, z0, 0, 2.5, "ściana"), box(x0, x1, z1, z1 + 0.1, 0, 2.5, "ściana")];
+
+let hitId = -1;
+function hit(ox, oy, oz, dx, dy, dz, boxes) {
+  let best = Infinity, id = -1; hitId = -1;
+  for (const b of boxes) {
+    let t0 = 0.001, t1 = best;
+    for (const [o, d, a, c] of [[ox, dx, b.x0, b.x1], [oy, dy, b.y0, b.y1], [oz, dz, b.z0, b.z1]]) {
+      if (Math.abs(d) < 1e-9) { if (o < a || o > c) { t0 = 1; t1 = 0; break; } continue; }
+      let p = (a - o) / d, q = (c - o) / d; if (p > q) [p, q] = [q, p]; if (p > t0) t0 = p; if (q < t1) t1 = q; if (t0 > t1) break;
+    }
+    id++; if (t0 <= t1 && t0 < best) { best = t0; hitId = id; }
+  }
+  return best;
+}
+export class World {
+  constructor({ boxes, seeker, start = { x: 0, z: 0, yaw: 0 }, scale = 0.55, noise = 0.03, speedK = 1, turnK = 1, seed = 1, robotH = 0.2, robotR = 0.1, camH = 0.19, tilt = 20.8, tiltErr = 0 }) {
+    Object.assign(this, { boxes, seeker, r: { ...start }, scale, noise, speedK, turnK, robotH, robotR, camH, tilt, tiltErr }); this.s = seed; this.W = 72; this.H = 96; this.bumps = 0; this.path = [];
+  }
+  rnd() { this.s = (this.s * 1103515245 + 12345) & 0x7fffffff; return this.s / 0x7fffffff; }
+  person() { const s = this.seeker; return box(s.x - 0.22, s.x + 0.22, s.z - 0.15, s.z + 0.15, 0, 1.75, "człowiek"); }
+  frame() {   // obraz głębi (RGBA, jak z modelu) + zakres
+    const { W, H, r } = this, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), all = [...this.boxes, this.person()], d = new Float32Array(W * H);
+    const fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), n1 = this.rnd() * 6, n2 = this.rnd() * 6, g = 1 + (this.rnd() - 0.5) * this.noise;
+    for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+      const X = (u + 0.5 - W / 2) / f, Y = (v + 0.5 - H / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th);
+      const dx = fx * F + sx * X, dz = fz * F + sz * X; let t = hit(r.x, this.camH, r.z, dx, U, dz, all);
+      if (U < 0) t = Math.min(t, -this.camH / U); if (U > 0) t = Math.min(t, (2.5 - this.camH) / U);
+      d[v * W + u] = Math.min(9, t) / this.scale * g * (1 + this.noise * (Math.sin(u / 9 + n1) * Math.cos(v / 11 + n2)) + (this.rnd() - 0.5) * this.noise);
+    }
+    // sieć rozmywa krawędzie: średnia 3×1
+    const e = new Float32Array(W * H); for (let i = 0; i < W * H; i++) { const u = i % W; e[i] = u && u < W - 1 ? (d[i - 1] + 2 * d[i] + d[i + 1]) / 4 : d[i]; }
+    let lo = Infinity, hi = 0; for (const x of e) { if (x < lo) lo = x; if (x > hi) hi = x; }
+    const gray = new Uint8ClampedArray(W * H * 4); for (let i = 0; i < W * H; i++) gray[i * 4] = Math.round(((e[i] - lo) / (hi - lo)) * 255);
+    return { gray, w: W, h: H, range: [lo, hi] };
+  }
+  // mały szary obraz 48×64 z kamery: jasność ścian i mebli, słaby wzór na powierzchniach, szum matrycy, pływająca ekspozycja
+  image(pxNoise = 2) {
+    const w = 48, h = 64, { r } = this, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes, this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
+    for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
+      let s = 0; for (const [a, b] of [[0.25, 0.25], [0.75, 0.75]]) {
+        const X = (u + a - w / 2) / f, Y = (v + b - h / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th), dx = -Math.sin(y) * F + Math.cos(y) * X, dz = -Math.cos(y) * F - Math.sin(y) * X;
+        let t = hit(r.x, this.camH, r.z, dx, U, dz, all), base = hitId < 0 ? 200 : 70 + ((hitId * 67) % 130);
+        if (U < 0 && -this.camH / U < t) { t = -this.camH / U; base = 120; } if (U > 0 && (2.5 - this.camH) / U < t) { t = (2.5 - this.camH) / U; base = 225; }
+        const px = r.x + dx * t, py = this.camH + U * t, pz = r.z + dz * t; s += base + 5 * Math.sin(px * 9 + pz * 7) + 4 * Math.sin(py * 12 + px * 3);
+      }
+      g[v * w + u] = s / 2 + exp + (this.rnd() + this.rnd() - 1) * pxNoise * 1.7;
+    }
+    return g;
+  }
+  // detekcja człowieka: widać, gdy odsłonięte jest dość ciała; ramka = odsłonięta część w kadrze
+  dets() {
+    const { r, seeker: s } = this, half = Math.atan(Math.tan(32.5 * D2R) * 0.75) / D2R, dx = s.x - r.x, dz = s.z - r.z, D = Math.hypot(dx, dz), b = Math.atan2(-dx, -dz) / D2R, a = -wrap(b - r.yaw);
+    if (Math.abs(a) > half + 3) return [];
+    let top = 9, bot = -9, n = 0; for (let h = 0.03; h <= 1.75; h += 0.06) { const y = 0.5 - Math.tan(Math.atan2(h - this.camH, D) - this.tilt * D2R) / Math.tan(32.5 * D2R) / 2; if (y < 0 || y > 1) continue; if (hit(r.x, this.camH, r.z, dx, h - this.camH, dz, this.boxes) < 0.98) continue; n++; top = Math.min(top, y); bot = Math.max(bot, y); }
+    return n >= 5 ? [{ cls: CLS.person, id: 1, cx: Math.max(-1, Math.min(1, Math.tan(a * D2R) / Math.tan(half * D2R))), h: bot - top, bot: bot > 0.95 ? 1 : bot, yaw: r.yaw }] : [];
+  }
+  step(m, dt) {
+    const p = (x) => (Math.abs(x) < 0.02 ? 0 : Math.sign(x) * (0.25 + 0.75 * Math.min(1, Math.abs(x)))), k = 0.5, v = (m.l + m.r) / 2 * k, w = (m.l - m.r) / 2 * k;
+    this.r.yaw -= p(w) * 330 * this.turnK * dt * (Math.abs(v) > 0.05 ? 0.35 : 1); const s = p(v) * 0.6 * this.speedK * dt, y = this.r.yaw * D2R, nx = this.r.x - Math.sin(y) * s, nz = this.r.z - Math.cos(y) * s, R = this.robotR;
+    const col = [...this.boxes, this.person()].some((b) => b.y0 < this.robotH && nx > b.x0 - R && nx < b.x1 + R && nz > b.z0 - R && nz < b.z1 + R);
+    if (col) { this.bumps++; } else { this.r.x = nx; this.r.z = nz; }
+    const l = this.path[this.path.length - 1]; if (!l || Math.hypot(l[0] - this.r.x, l[1] - this.r.z) > 0.1) this.path.push([+this.r.x.toFixed(2), +this.r.z.toFixed(2)]);
+  }
+  // prawda: jaka część robota jest niewidoczna z oczu szukającego (9 punktów)
+  hiddenTruth(eye = 1.6) { const s = this.seeker; let n = 0, c = 0; for (const h of [0.03, 0.11, 0.2]) for (const o of [-0.08, 0, 0.08]) { const L = Math.hypot(s.x - this.r.x, s.z - this.r.z) || 1, x = this.r.x - (s.z - this.r.z) / L * o, z = this.r.z + (s.x - this.r.x) / L * o; n++; if (hit(s.x, eye, s.z, x - s.x, h - eye, z - s.z, this.boxes) < 0.995) c++; } return c / n; }
+  under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
+}
+// przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, useScale = true, stall = true } = {}) {
+  const c = { useMind: false, hfovDeg: 51.1, camHeight: 0.19, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: 0.2, obstacleMaxH: 0.23, driveScale: 0.5, depthScale: 0.6, ...cfg }, b = new Brain(c);
+  const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
+  const says = [], evs = [], q = [], scales = []; let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
+  const guard = new StallGuard(); let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
+  says.push(b.command(cmd, 0, W.r.yaw));
+  const st0 = b.state;
+  for (let i = 0; i < maxS * 20 && b.state === st0; i++) {
+    t += 50; let dF = false, zF = false; const rate = Math.abs(W.r.yaw - lastYaw) / 0.05; lastYaw = W.r.yaw;
+    if (i % 3 === 0) q.push({ at: t + 200, k: "d", v: W.dets() });
+    if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });
+    for (let j = 0; j < q.length; ) { if (q[j].at > t) { j++; continue; } const e = q.splice(j, 1)[0];
+      if (e.k === "d") { dets = e.v; dF = true; } else {
+        if (useScale) { const s = floorScale(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); if (s) { scales.push(s); if (scales.length > 15) scales.shift(); b.setConfig({ depthScale: [...scales].sort((x, y) => x - y)[scales.length >> 1] }); } }
+        const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people }; zF = true; } }
+    let stalled = null; if (stall) { if (i % 3 === 0) guard.frame(W.image(), 48, 64, t, W.r.yaw); stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
+    const r = b.update({ dets, detsFresh: dF, stalled, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
+    if (r.say) says.push(r.say); for (const e of b.drainEvents()) evs.push({ t, ...e });
+    const m = r.motors || { l: MV[r.move][0], r: MV[r.move][1] }; if (onStep) onStep(b, r, t, W); const p0 = [W.r.x, W.r.z, W.r.yaw]; W.step(m, 0.05); last = { l: m.l / 2, r: m.r / 2 };
+    still = Math.hypot(W.r.x - p0[0], W.r.z - p0[1]) + Math.abs(W.r.yaw - p0[2]) * 0.01 < 1e-4 && (last.l || last.r) ? still + 50 : 0;
+  }
+  return { b, says, evs, t: t / 1000, scale: b.cfg.depthScale, falseStall, realStall };
+}
+export const SCENES = {
+  "kanapa w pokoju": { boxes: [...room(-2, 2.2, -2, 3.4), box(-1.3, 0.5, 1.4, 2.2, 0, 0.8, "kanapa")], seeker: { x: 0, z: -1.4 } },
+  "szafa wystaje": { boxes: [...room(-2, 2.2, -2.2, 3), box(1.6, 2.2, 0.8, 1.8, 0, 2, "szafa")], seeker: { x: -0.3, z: -1.5 } },
+  "drzwi na korytarz": { boxes: [box(-2.1, -2, -2, 2, 0, 2.5), box(2, 2.1, -2, 4.2, 0, 2.5), box(-2, 2, -2.1, -2, 0, 2.5), box(-2, 0.3, 2, 2.12, 0, 2.5, "ściana"), box(1.15, 2, 2, 2.12, 0, 2.5, "ściana"), box(-2, 2, 4.2, 4.3, 0, 2.5), box(-2.1, -2, 2, 4.2, 0, 2.5)], seeker: { x: -0.2, z: -1.5 } },
+  "łóżko niskie i szafka": { boxes: [...room(-2.2, 1.8, -2, 2.8), box(-2.2, -0.6, 0.6, 2.6, 0.12, 0.5, "łóżko"), box(1.2, 1.8, 1.9, 2.4, 0, 0.6, "szafka")], seeker: { x: 0.2, z: -1.4 } },
+  "stół i krzesła": { boxes: [...room(-2, 2, -2, 3), ...table(-0.9, 0.5, 1.2, 2.0), ...chair(-0.5, 1.0), ...chair(0.2, 1.0)], seeker: { x: 0.3, z: -1.4 } },
+  "sam pokój i krzesło": { boxes: [...room(-1.8, 1.8, -2, 2.4), ...chair(-0.9, 1.3, 0.23)], seeker: { x: 0, z: -1.4 } },
+  // zwykły pokój: kanapa pod ścianą (nic za nią), regał, stolik, drzwi 80 cm na korytarz
+  "kanapa pod ścianą i drzwi": { boxes: [box(-2.1, -2, -1.8, 2.2, 0, 2.5), box(2, 2.1, -1.8, 1.0, 0, 2.5, "ściana"), box(2, 2.1, 1.8, 2.2, 0, 2.5, "ściana"), box(-2, 3.2, -1.9, -1.8, 0, 2.5), box(-2, 3.2, 2.2, 2.3, 0, 2.5), box(3.2, 3.3, -1.8, 2.2, 0, 2.5), box(-2, -1.15, -0.8, 1.2, 0, 0.8, "kanapa"), ...table(-0.7, -0.1, 0.7, 1.4, 0.45), box(0.2, 1.4, 1.85, 2.2, 0, 1.9, "regał")], seeker: { x: 0.2, z: -1.3 } },
+  // fotel stojący skosem od rogu + szafa przy drzwiach
+  "fotel w rogu": { boxes: [...room(-1.9, 1.9, -1.9, 2.4), box(-1.3, -0.5, 1.0, 1.7, 0, 0.9, "fotel"), box(1.3, 1.9, -0.2, 1.0, 0, 2, "szafa")], seeker: { x: 0.2, z: -1.4 } },
+};

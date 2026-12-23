@@ -1,21 +1,22 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, FURN_SEG, segSummary, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.8.0";
-import { GridMap } from "./map.js?v=0.8.0";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.0";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorScale, scanFromPoints } from "./brain.js?v=0.8.1";
+import { GridMap } from "./map.js?v=0.8.1";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.8.1";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.1";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.1";
+import { StallGuard } from "./stall.js?v=0.8.1";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.1";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.0";
+const VERSION = "0.8.1";
 
 // stan współdzielony
-const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
+const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
 const logBuf = [];
 const t0 = performance.now();
 
@@ -30,11 +31,11 @@ window.addEventListener("unhandledrejection", (e) => showErr((e.reason && (e.rea
 /* ---------- ustawienia ---------- */
 const SETTINGS_KEY = "robot-settings-v1";
 const settings = Object.assign({
-  camHeightCm: 15, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
+  camHeightCm: 19, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25, hideSeg: true,
+  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 20, robotWidthCm: 20, stallGuard: true,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -42,13 +43,15 @@ const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(set
 if (!settings.mig057) { settings.arDepthModel = false; settings.mig057 = true; saveSettings(); }
 // 0.6.8: mowa robota (zdania i polecenia ruchu) domyślnie wyłączona – tylko do testów; kocie dźwięki zostają
 if (!settings.mig068) { settings.voice = false; settings.cues = false; settings.mig068 = true; saveSettings(); }
+// 0.8.1: robot z telefonem ma ok. 20 cm, przednia kamera jest tuż pod czubkiem (wcześniej zakładałem 25 i 15 cm)
+if (!settings.mig081) { if (settings.robotHeightCm === 25) settings.robotHeightCm = 20; if (settings.camHeightCm === 15) settings.camHeightCm = 19; settings.mig081 = true; saveSettings(); }
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["hideSeg", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["stallGuard", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -62,6 +65,17 @@ function bindSettings() {
     };
   }
 }
+// Model głębi myli skalę (u nas widzi wszystko ok. 2× dalej) – poprawkę liczymy z podłogi, której odległość znamy z wysokości kamery.
+const SCALE_KEY = "robot-depth-scale", scaleHist = [];
+let camScale = Number(localStorage.getItem(SCALE_KEY)) || 0.6, scaleLogged = 0;
+function learnScale(d) {
+  const x = floorScale(d.depth, d.width, d.height, d.depth_range, brain.cfg);
+  if (!x || x < 0.2 || x > 2) return;
+  scaleHist.push(x); if (scaleHist.length > 25) scaleHist.shift();
+  if (scaleHist.length < 4) return;
+  camScale = +[...scaleHist].sort((a, b) => a - b)[scaleHist.length >> 1].toFixed(3);
+  if (Math.abs(camScale / (scaleLogged || 1e9) - 1) > 0.08) { scaleLogged = camScale; log("depth-scale", { scale: camScale, n: scaleHist.length }); localStorage.setItem(SCALE_KEY, String(camScale)); }
+}
 function brainConfig() {
   return {
     camHeight: settings.camHeightCm / 100,
@@ -69,11 +83,14 @@ function brainConfig() {
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
+    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, depthScale: camScale,
+    obstacleMaxH: settings.robotHeightCm / 100 + 0.03,   // co wisi wyżej (blat, siedzisko krzesła), pod tym robot przejedzie
     // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
     hfovDeg: (2 * Math.atan(Math.tan(((settings.vfovDeg || 65) * Math.PI) / 360) * 0.75) * 180) / Math.PI,
   };
 }
-const brain = new Brain(brainConfig());
+const brain = new Brain(brainConfig()), SPEED_KEY = "robot-speed-k";
+brain.speedK = Number(localStorage.getItem(SPEED_KEY)) || 1;   // nauczona poprawka prędkości jazdy
 function applyBrainConfig() { brain.setConfig(brainConfig()); }
 
 /* ---------- log ---------- */
@@ -96,7 +113,10 @@ function downloadLog() {
 let dmBound = false;
 function startSensors() {
   let gotGyro = false, gotGrav = false;
-  const setUp = (v) => { const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n); sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI; };
+  const setUp = (v) => { const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n); 
+    // pochylenie kamery, + = patrzy w górę. Przednia kamera patrzy w stronę ekranu (+z), tylna w przeciwną – znak jest odwrotny!
+    const face = !arRunning && settings.camera === "user" ? 1 : -1;
+    sensors.tiltDeg = (Math.atan2(face * sensors.up[2], sensors.up[1]) * 180) / Math.PI; };
   try {
     const Grav = window.GravitySensor || window.Accelerometer;
     if (Grav) {
@@ -109,7 +129,7 @@ function startSensors() {
     if (window.Gyroscope) {
       const gy = new Gyroscope({ frequency: 60 }); let last = null;
       gy.addEventListener("reading", () => { const t = gy.timestamp;
-        if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up; sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI; }
+        if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up, w = ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * 180) / Math.PI; sensors.yaw += w * dt; sensors.rate = Math.abs(w); }
         last = t; if (!gotGyro) $("#sensorWarn").hidden = true; gotGyro = true; sensors.source = "żyroskop"; });
       gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name })); gy.start();
     }
@@ -122,7 +142,7 @@ function startSensors() {
     const now = performance.now();
     if (!gotGyro && !arRunning && r && r.alpha != null && lastT != null) {
       const dt = Math.min(0.2, (now - lastT) / 1000), u = sensors.up;
-      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt; if (sensors.source === "brak") $("#sensorWarn").hidden = true; sensors.source = "devicemotion";
+      const w = r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]; sensors.yaw += w * dt; sensors.rate = Math.abs(w); if (sensors.source === "brak") $("#sensorWarn").hidden = true; sensors.source = "devicemotion";
     }
     lastT = now;
   });
@@ -325,14 +345,14 @@ function doCommand(intent, arg) {
     }
     default: {
       say(brain.command(intent, now, sensors.yaw));
-      if (intent === "hide" && running && !arRunning) ensureSegForHide();   // meble z segmentacji (wczytanie raz, potem z pamięci przeglądarki)
       if (intent === "stop") { showMove("stop", "idle", null); sendMotors("stop"); }   // stop natychmiast, bez czekania na cykl
     }
   }
 }
 
 /* ---------- Pico przez Web Serial (na później) ---------- */
-let serialWriter = null, lastSerial = 0, lastSerialKey = "";
+let serialWriter = null, lastSerial = 0, lastSerialKey = "", lastMotors = { l: 0, r: 0 };
+const stall = new StallGuard(), poseHist = [];
 async function connectPico() {
   try {
     const link = await openPicoLink(); serialWriter = link;
@@ -350,6 +370,7 @@ function sendMotors(move, motors = null) {
   // prędkość z ustawień: część „do przodu” i część „obrót” skalowane osobno (domyślnie 60 i 40 = jak w tabeli ruchów)
   const v = (m0.l + m0.r) / 2 * (settings.driveSpeed / 60), w = (m0.l - m0.r) / 2 * (settings.turnSpeed / 40);
   const m = { l: Math.max(-1, Math.min(1, v + w)), r: Math.max(-1, Math.min(1, v - w)) };
+  lastMotors = m;
   serialWriter.write(new TextEncoder().encode(`M ${Math.round(m.l * 100)} ${Math.round(m.r * 100)}\n`)).catch(() => {});
 }
 
@@ -370,7 +391,7 @@ async function loadManifest() {
 // detekcja ze śledzeniem: obiekty dostają stały numer (id), więc robot trzyma się tego samego celu
 let trackOk = true;
 async function detect(model, img) {
-  // przy chowaniu się także meble (kanapa, łóżko, stół, krzesło, roślina) – kandydaci na kryjówkę
+  // przy chowaniu się także meble – tylko po to, żeby nazwać kryjówkę
   const opts = { conf: settings.conf, classes: brain.state === "hide" ? [CLS.person, CLS.cat, ...Object.keys(FURN_COCO).map(Number)] : [CLS.person, CLS.cat] };
   if (trackOk && model.track) {
     try { return await model.track(img, { ...opts, tracker: "bytetrack.yaml" }); }
@@ -396,12 +417,18 @@ function decide(now) {
   }
   yawEstAt = now;
   const detsFresh = detSeq !== decidedSeq; decidedSeq = detSeq;
-  const segFresh = segSeq !== decidedSegSeq; decidedSegSeq = segSeq;
-  const seg = lastSeg && now - lastSeg.t < 2500 ? lastSeg : null;
-  const res = brain.update({ dets: lastDets, detsFresh, seg, segFresh, segOn: !!segModel, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  const depthFresh = depthSeq !== decidedDepthSeq; decidedDepthSeq = depthSeq;
+  // silniki pracują, a robot stoi? (tylko z podłączonym Pico – bez niego „jeździ” człowiek)
+  let stalled = null;
+  if (settings.stallGuard && serialWriter) {
+    let moved = null;
+    if (arRunning && lastPose) { poseHist.push([now, lastPose.x, lastPose.z]); while (poseHist.length > 2 && now - poseHist[1][0] >= 1100) poseHist.shift(); if (now - poseHist[0][0] >= 1000) moved = Math.hypot(lastPose.x - poseHist[0][1], lastPose.z - poseHist[0][2]); }
+    if (!arRunning || moved != null) stalled = stall.update(now, lastMotors, sensors.yaw, { moved, gyro: arRunning || sensors.source !== "brak" });
+  }
+  const res = brain.update({ dets: lastDets, detsFresh, stalled, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
   lastMoveSent = res.move;
   lastRes = res;
-  for (const e of brain.drainEvents()) log("hide", e);
+  for (const e of brain.drainEvents()) { log(e.ev === "stall" ? "stall" : "hide", e.ev === "stall" ? { ...e, shift: stall.shift && +stall.shift.v.toFixed(2), thr: +stall.threshold.toFixed(2) } : e); if (e.ev === "hide-end" && e.aligned) localStorage.setItem(SPEED_KEY, String(e.speedK)); }
   if (res.say) say(res.say);
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
   if (brain.checkReq) { pendingCheck = brain.checkReq; brain.checkReq = null; }
@@ -419,7 +446,8 @@ function decide(now) {
     pose: lastPose && arRunning ? [+lastPose.x.toFixed(2), +lastPose.z.toFixed(2), +lastPose.heading.toFixed(2)] : null,
     tilt: sensors.tiltDeg != null ? +sensors.tiltDeg.toFixed(1) : null,
     ...(arRunning && arDepth ? { mscale: +modelScale.toFixed(2) } : {}),
-    ...(res.state === "hide" && seg ? { seg: [seg.open, ...(seg.furn[0] ? [seg.furn[0].pl, seg.furn[0].area, seg.furn[0].cx] : [])] } : {}),
+    ...(res.state === "hide" && brain.hz ? { hz: [+brain.hz.odo.x.toFixed(2), +brain.hz.odo.z.toFixed(2), brain.hz.depthN] } : {}),
+    ...(stall.shift && !arRunning ? { shift: +stall.shift.v.toFixed(2) } : {}),
     fresh: detsFresh, bearing: brain.target && brain.target.bearing != null ? Math.round(brain.target.bearing) : null, motors: res.motors || null,
   }); }
   secN++;
@@ -435,6 +463,7 @@ async function startCamera() {
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
+const smallCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
 async function startCameraMode() {
   if (running || arRunning) return;
   setButtons(true); $("#status").textContent = "Wczytuję modele…";
@@ -451,16 +480,27 @@ async function startCameraMode() {
   let cycle = 0;
   while (running) {
     let bmp; try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
-    const yawAtGrab = sensors.yaw;   // kierunek robota w chwili zrobienia klatki (wynik przyjdzie, gdy już się obróci)
+    const tAtGrab = performance.now(), rateAtGrab = sensors.rate, yawAtGrab = sensors.yaw;   // kierunek robota w chwili zrobienia klatki (wynik przyjdzie, gdy już się obróci)
+    if (settings.stallGuard && smallCtx) {   // mała szara klatka do sprawdzania, czy robot naprawdę się rusza
+      smallCtx.drawImage(bmp, 0, 0, 48, 64); const px = smallCtx.getImageData(0, 0, 48, 64).data, g = new Float32Array(48 * 64);
+      for (let i = 0; i < g.length; i++) g[i] = 0.3 * px[i * 4] + 0.6 * px[i * 4 + 1] + 0.1 * px[i * 4 + 2];
+      stall.tilt = brain.cfg.tiltDeg; stall.vfov = settings.vfovDeg; stall.frame(g, 48, 64, tAtGrab, yawAtGrab);
+    }
     try {
       if (!mind.busy) {
         const r = await detect(det, bmp);
         detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
         lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++;
-        if (segModel && !segLoading && brain.state === "hide" && performance.now() - lastSegAt > 600) await segHide(bmp, yawAtGrab);
-        else if (cycle % 2 === 0) {
+        if (cycle % 2 === 0 || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
-          if (d.depth_range && d.depth.length === d.width * d.height * 4) { applyBrainConfig(); lastScan = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); lastScanAt = performance.now(); }
+          if (d.depth_range && d.depth.length === d.width * d.height * 4) {
+            learnScale(d); applyBrainConfig();
+            const sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg), raw = sc.front;
+            if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
+            prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
+            const half = brain.cfg.hfovDeg / 2, people = r.boxes.filter((b) => b.cls === CLS.person || b.cls === CLS.cat).map((b) => ({ az: ((b.x1 + b.x2) / srcW - 1) * half, half: ((b.x2 - b.x1) / srcW) * half }));
+            lastDepthFrame = { pts: sc.pts, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people }; depthSeq++;
+          }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
     } catch (e) { if (running) showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
@@ -475,7 +515,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let segSeq = 0, decidedSegSeq = -1, lastSeg = null, lastSegAt = 0, segLoading = false, segImg = null, detSeq = 0, decidedSeq = -1, lastLoggedMove = "", playMode = false, lastOccDecay = 0, yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let depthSeq = 0, decidedDepthSeq = -1, lastDepthFrame = null, prevRawFront = 0, detSeq = 0, decidedSeq = -1, lastLoggedMove = "", playMode = false, lastOccDecay = 0, yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false, play = false) {
   if (running || arRunning) return;
@@ -528,8 +568,7 @@ async function loadSegModel() {
   for (const dtype of ["fp16", "fp32"]) { try { model = await TJS.AutoModelForSemanticSegmentation.from_pretrained(id, { device: "webgpu", dtype }); break; } catch (e) { err = e; } }
   if (!model) throw err;
   const lab = model.config.id2label || {}, idOf = (n) => Number(Object.keys(lab).find((k) => lab[k] === n));
-  const labels = []; for (const k of Object.keys(lab)) labels[Number(k)] = String(lab[k]).trim();
-  return { TJS, model, labels, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
+  return { TJS, model, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
 }
 // ImageData -> siatka klas (rozmiar zaokrąglony do wielokrotności 32, normalizacja ImageNet)
 async function segment(img) {
@@ -542,28 +581,6 @@ async function segment(img) {
   const [, C, lh, lw] = out.logits.dims, L = out.logits.data, M = lh * lw, cls = new Uint8Array(M);
   for (let i = 0; i < M; i++) { let b = 0, bv = -1e9; for (let k = 0; k < C; k++) { const v = L[k * M + i]; if (v > bv) { bv = v; b = k; } } cls[i] = b; }
   return { cls, lw, lh };
-}
-// segmentacja mebli przy chowaniu się (tryb kamery): wczytywana przy pierwszym „chowaj się”
-async function ensureSegForHide() {
-  if (segModel || segLoading || arRunning || !settings.hideSeg) return;
-  segLoading = true; const t = performance.now();
-  try { segModel = await loadSegModel(); log("seg-load", { ms: Math.round(performance.now() - t), device: "webgpu" }); }
-  catch (e) { log("seg-error", { err: String(e.message || e).slice(0, 200) }); }
-  segLoading = false;
-}
-const FURN_SEG_NAMES = new Set(Object.keys(FURN_SEG));
-const segCanvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(192, 256) : null;
-async function segHide(bmp, yawAtGrab) {
-  if (!segCanvas) return;
-  const t = performance.now(); lastSegAt = t;
-  const W = 192, H = Math.max(32, Math.round((W * bmp.height) / bmp.width / 32) * 32);
-  if (segCanvas.height !== H) segCanvas.height = H;
-  const c = segCanvas.getContext("2d", { willReadFrequently: true }); c.drawImage(bmp, 0, 0, W, H);
-  try {
-    const sg = await segment(c.getImageData(0, 0, W, H));
-    lastSeg = { ...segSummary(sg.cls, sg.lw, sg.lh, segModel.labels, segModel.floorIds), t, yaw: yawAtGrab, ms: Math.round(performance.now() - t) }; segSeq++;
-    segImg = { sg, at: t };
-  } catch (e) { log("seg-error", { err: String(e.message || e).slice(0, 200) }); }
 }
 function drawCheck(sg, r) {
   const c = $("#thumb"); c.width = sg.lw; c.height = sg.lh; const ctx = c.getContext("2d"), im = ctx.createImageData(sg.lw, sg.lh);
@@ -591,11 +608,11 @@ function startPathCheck(f, req) {
     if (!depthAt) depthAt = (u, v) => samples[Math.min(rows - 1, Math.floor(v * rows)) * cols + Math.min(cols - 1, Math.floor(u * cols))][2];   // zapas: głębia ARCore
     const sg = segModel ? await segment(imgS) : null;
     const floorIds = segModel ? segModel.floorIds : new Set();
-    const r = sg ? freeAhead(sg.cls, sg.lw, sg.lh, snap, floorY, { floorIds, depthAt, robotH: settings.robotHeightCm / 100 })
+    const r = sg ? freeAhead(sg.cls, sg.lw, sg.lh, snap, floorY, { floorIds, depthAt, robotH: settings.robotHeightCm / 100 + 0.03 })
                  : { free: 2.5, why: null };
     if (!sg) { // bez segmentacji: tylko głębia w pasie robota (bez ignorowania podłogi – słabsze)
       const cls = new Uint8Array(rows * cols).fill(255);
-      Object.assign(r, freeAhead(cls, cols, rows, snap, floorY, { floorIds: new Set(), depthAt, robotH: settings.robotHeightCm / 100, minH: 0.08 }));
+      Object.assign(r, freeAhead(cls, cols, rows, snap, floorY, { floorIds: new Set(), depthAt, robotH: settings.robotHeightCm / 100 + 0.03, minH: 0.08 }));
     }
     brain.setPathCheck({ id: req.id, free: r.free, why: r.why });
     if (sg) drawCheck(sg, r);
@@ -946,31 +963,15 @@ function drawLoop() {
     for (const b of lastBoxes) {
       const furn = FURN_COCO[b.cls], col = b.cls === CLS.person ? "#3ddc84" : furn ? "#4da3ff" : "#ffb020"; ctx.strokeStyle = col; ctx.fillStyle = col;
       ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
-      ctx.fillText(`${b.cls === CLS.person ? "człowiek" : furn ? furn[0] : "kot"}${b.id != null ? " #" + b.id : ""} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
+      ctx.fillText(`${b.cls === CLS.person ? "człowiek" : furn ? furn : "kot"}${b.id != null ? " #" + b.id : ""} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
     }
-    if (segImg && brain.state === "hide" && performance.now() - segImg.at < 3000) drawSegMini(ctx, ov.width, ov.height);
     drawRadar(rc, radar.width, radar.height); requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
-// mała mapa segmentacji w rogu: zielony = podłoga, pomarańczowy = mebel (kandydat na kryjówkę), szary = reszta
-let segMiniCanvas = null;
-function drawSegMini(ctx, W, H) {
-  const { sg } = segImg;
-  if (!segMiniCanvas || segMiniCanvas.at !== segImg.at) {
-    segMiniCanvas = Object.assign(document.createElement("canvas"), { width: sg.lw, height: sg.lh }); segMiniCanvas.at = segImg.at;
-    const c = segMiniCanvas.getContext("2d"), im = c.createImageData(sg.lw, sg.lh);
-    for (let i = 0; i < sg.cls.length; i++) {
-      const k = sg.cls[i], name = segModel && segModel.labels[k];
-      im.data.set(segModel && segModel.floorIds.has(k) ? [61, 220, 132, 200] : name && FURN_SEG_NAMES.has(name) ? [255, 150, 40, 220] : [90, 90, 90, 160], i * 4);
-    }
-    c.putImageData(im, 0, 0);
-  }
-  const w = W * 0.3, h = (w * sg.lh) / sg.lw;
-  ctx.drawImage(segMiniCanvas, W - w - 6, 6, w, h);
-  if (lastSeg) { ctx.fillStyle = "#fff"; ctx.fillText(`podłoga ${Math.round(lastSeg.open * 100)}%${lastSeg.furn[0] ? " · " + lastSeg.furn[0].pl : ""}`, W - w - 6, h + 6 + Math.max(14, W / 22)); }
-}
 function drawRadar(c, W, H) {
+  // chowanie: zamiast radaru mapa okolicy z góry (biały = przeszkoda, niebieski = da się wjechać pod spód, czerwony = szukający, żółty = kryjówka)
+  if (brain.hz && (brain.state === "hide" || brain.state === "hidden")) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot }); return; }
   c.clearRect(0, 0, W, H);
   const maxR = 3, ox = W / 2, oy = H - 12, s = (H - 24) / maxR;
   c.strokeStyle = "#1f242b"; c.fillStyle = "#8a93a0"; c.font = "12px system-ui"; c.lineWidth = 1;

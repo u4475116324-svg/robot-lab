@@ -265,7 +265,7 @@ function simplify(pts, eps) {
   return simplify(pts.slice(0, idx + 1), eps).slice(0, -1).concat(simplify(pts.slice(idx), eps));
 }
 
-class MinHeap {
+export class MinHeap {
   constructor() { this.k = []; this.p = []; }
   get size() { return this.k.length; }
   push(key, pri) {
