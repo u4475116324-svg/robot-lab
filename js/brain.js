@@ -149,6 +149,9 @@ export const MOVES = {
   forwardRight: { l: 0.6,  r: 0.3,  label: "LEKKO W PRAWO", cue: "lekko w prawo", arrow: "↗" },
   turnLeft:     { l: -0.4, r: 0.4,  label: "OBRÓĆ W LEWO",  cue: "obrót w lewo",  arrow: "↺" },
   turnRight:    { l: 0.4,  r: -0.4, label: "OBRÓĆ W PRAWO", cue: "obrót w prawo", arrow: "↻" },
+  // wolny obrót: rozglądanie się i celowanie (detekcja ma czas zobaczyć, robot nie „przelatuje” obok celu)
+  turnLeftSlow: { l: -0.22, r: 0.22, label: "POWOLI W LEWO", cue: "powoli w lewo", arrow: "↺" },
+  turnRightSlow:{ l: 0.22, r: -0.22, label: "POWOLI W PRAWO", cue: "powoli w prawo", arrow: "↻" },
   back:         { l: -0.4, r: -0.4, label: "DO TYŁU",       cue: "do tyłu",       arrow: "↓" },
 };
 export const STATE_NAMES = {
@@ -167,7 +170,8 @@ export const TRICKS = {
   greet:  [["turnLeft", 200], ["turnRight", 400], ["turnLeft", 200], ["back", 200], ["forward", 200], ["stop", 100]],
   tilt:   [["turnRight", 180], ["stop", 400], ["turnLeft", 180], ["stop", 100]],
 };
-const SEEN_MS = 800, SEARCH_STEP = 45, SEARCH_PAUSE = 900, MIND_TIMEOUT = 45000;
+// rozglądanie: obrót o 30° (wolno), potem postój 1,2 s – detekcja dostaje kilka ostrych klatek z bezruchu
+const SEEN_MS = 1200, SEARCH_STEP = 30, SEARCH_PAUSE = 1200, MIND_TIMEOUT = 45000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export class Brain {
@@ -287,11 +291,14 @@ export class Brain {
         if (visible) {
           this.sub = "approach";
           if (isNear(visible)) return out("stop", done, true);
-          const err = visible.cx;
-          if (Math.abs(err) > 0.35) return out(err < 0 ? "turnLeft" : "turnRight");
+          const err = visible.cx;   // -1 (lewa krawędź kadru) … 1 (prawa)
+          // cel daleko z boku: wolny obrót w miejscu; inaczej jazda z łagodnym skrętem proporcjonalnym do błędu
+          if (Math.abs(err) > 0.6) return out(err < 0 ? "turnLeftSlow" : "turnRightSlow");
           if (ctx.blocked) return isNear(visible, 0.7) ? out("stop", done, true) : out(ctx.freerTurn());
-          if (Math.abs(err) > 0.12) return out(err < 0 ? "forwardLeft" : "forwardRight");
-          return out(ctx.slowZone ? "slow" : "forward");
+          let v = ctx.slowZone ? 0.3 : 0.5; v *= 1 - Math.min(0.7, Math.abs(err));
+          const w = Math.max(-0.18, Math.min(0.18, err * 0.25));
+          this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) };
+          return out(Math.abs(err) < 0.15 ? (ctx.slowZone ? "slow" : "forward") : err < 0 ? "forwardLeft" : "forwardRight");
         }
         // cel zniknął z kadru: najpierw jedź tam, gdzie go ostatnio widziałeś (do 5 s), potem szukaj
         if (pose && this.target && this.target.w && now - this.target.t < 5000) {
@@ -300,7 +307,11 @@ export class Brain {
           if (r.dist < 0.4 || (ctx.blocked && Math.abs(r.err) < 0.5)) { this.target.w = null; this.sub = null; return out("stop"); }
           return out(r.move);
         }
-        if (this.sub === "approach" || this.sub === "toLastSeen") this.sub = null;   // zgubiony cel -> szukamy dalej
+        if (this.target && now - this.target.t < 4000 && (this.sub === "approach" || this.sub === "reacquire")) {
+          if (this.sub !== "reacquire") { this.sub = "reacquire"; this.phaseT = now; this.yawStart = ctx.yaw; }
+          if (Math.abs(ctx.yaw - this.yawStart) < 40 && now - this.phaseT < 2500) { this.detail = "gdzie jesteś?"; return out(this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow"); }
+        }
+        if (this.sub === "approach" || this.sub === "toLastSeen" || this.sub === "reacquire") this.sub = null;   // zgubiony cel -> szukamy dalej
         return this.search(ctx, tour);
       }
       case "hide": return this.hide(ctx, tour);
@@ -339,9 +350,9 @@ export class Brain {
   look(ctx) {
     const { now, yaw, out } = ctx;
     if (this.sub !== "look" && this.sub !== "pause") { this.sub = "look"; this.phaseT = now; this.yawStart = yaw; this.searched = 0; }
-    const dir = this.lastSide < 0 ? "turnLeft" : "turnRight", el = now - this.phaseT;
+    const dir = this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow", el = now - this.phaseT;
     if (this.sub === "look") {
-      if (Math.abs(yaw - this.yawStart) >= SEARCH_STEP || el > 3000) { this.searched += SEARCH_STEP; this.sub = "pause"; this.phaseT = now; return out("stop"); }
+      if (Math.abs(yaw - this.yawStart) >= SEARCH_STEP || el > 4000) { this.searched += SEARCH_STEP; this.sub = "pause"; this.phaseT = now; return out("stop"); }
       return out(dir);
     }
     if (el < SEARCH_PAUSE) return out("stop");
@@ -574,7 +585,8 @@ export class Brain {
     const pose = ctx.inp.pose, dx = w.x - pose.x, dz = w.z - pose.z, dist = Math.hypot(dx, dz);
     const err = wrap(Math.atan2(dx, -dz) - pose.heading);
     let move;
-    if (Math.abs(err) > 0.5) move = err > 0 ? "turnRight" : "turnLeft";
+    if (Math.abs(err) > 1.2) move = err > 0 ? "turnRight" : "turnLeft";
+    else if (Math.abs(err) > 0.45) move = err > 0 ? "turnRightSlow" : "turnLeftSlow";
     else if (Math.abs(err) > 0.15) move = err > 0 ? "forwardRight" : "forwardLeft";
     else move = ctx.slowZone || dist < slowBelow ? "slow" : "forward";
     return { move, err, dist };

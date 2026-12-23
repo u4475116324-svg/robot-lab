@@ -84,7 +84,7 @@ t("zły kąt pochylenia o 5° nie psuje odległości bardzo", () => {
 const free = { front: 3, leftFree: 3, rightFree: 3, freestAngle: 0 };
 t("chodź: osoba po prawej -> obrót w prawo, potem prosto, potem Jestem", () => {
   const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
-  assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.6, h: 0.3 }], scan: free }, 100).move, "turnRight");
+  assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.75, h: 0.3 }], scan: free }, 100).move, "turnRightSlow");
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.05, h: 0.4 }], scan: free }, 200).move, "forward");
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0.0, h: 0.85 }], scan: free }, 300);
   assert.equal(r.move, "stop"); assert.equal(r.say, "Jestem!"); assert.equal(b.state, "idle");
@@ -94,12 +94,12 @@ t("chodź: przeszkoda -> skręt w wolniejszą stronę", () => {
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.3 }], scan: { front: 0.3, leftFree: 0.5, rightFree: 2 } }, 100);
   assert.equal(r.move, "turnRight");
 });
-t("szukaj mnie: obrót, pauza po 45°, znalezienie", () => {
+t("szukaj mnie: wolny obrót, pauza po 30°, znalezienie", () => {
   const b = new Brain({ confirmHits: 1, useMind: false }); b.command("find", 0, 0);
-  assert.equal(b.update({ dets: [], scan: free, yaw: 0 }, 100).move, "turnRight");
-  assert.equal(b.update({ dets: [], scan: free, yaw: -50 }, 600).move, "stop");    // 45° -> pauza
-  assert.equal(b.update({ dets: [], scan: free, yaw: -50 }, 1000).move, "stop");
-  assert.equal(b.update({ dets: [], scan: free, yaw: -50 }, 1600).move, "turnRight"); // po pauzie dalej
+  assert.equal(b.update({ dets: [], scan: free, yaw: 0 }, 100).move, "turnRightSlow");
+  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 600).move, "stop");    // 30° -> pauza
+  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 1500).move, "stop");   // pauza 1,2 s
+  assert.equal(b.update({ dets: [], scan: free, yaw: -32 }, 1900).move, "turnRightSlow"); // po pauzie dalej
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: -0.1, h: 0.3 }], scan: free, yaw: -60 }, 1700).move, "forward");
 });
 t("goń kota: ignoruje ludzi, kot dogoniony", () => {
@@ -230,7 +230,7 @@ t("szukanie pyta VLM po obrocie i skręca tam, gdzie wskazał", () => {
   const b = new Brain({ useMind: true }), pose = { x: 0, z: 0, heading: 0 };
   b.command("find", 0, 0);
   let asked = 0;
-  const { says } = simulate(b, pose, 120, { mind: () => { asked++; return { visible: true, direction: "left" }; } });
+  const { says } = simulate(b, pose, 400, { mind: () => { asked++; return { visible: true, direction: "left" }; } });
   assert.ok(asked >= 1, "zapytał VLM");
   assert.ok(says.includes("Hmm… popatrzę uważniej."), says.join(" | "));
 });
@@ -263,7 +263,7 @@ t("trzyma się tego samego celu (numer śledzenia)", () => {
   const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
   b.update({ dets: [{ cls: CLS.person, id: 7, cx: 0.5, h: 0.3 }], scan: free }, 100);
   const r = b.update({ dets: [{ cls: CLS.person, id: 7, cx: 0.5, h: 0.3 }, { cls: CLS.person, id: 9, cx: -0.6, h: 0.5 }], scan: free }, 200);
-  assert.equal(r.move, "turnRight", "nadal skręca do osoby nr 7, choć nr 9 jest większa");
+  assert.match(r.move, /Right/, "nadal skręca do osoby nr 7, choć nr 9 jest większa");
 });
 
 t("fałszywa „ściana” w poprzek przejechanej drogi nie blokuje trasy (ślad)", () => {
@@ -478,7 +478,7 @@ t("szukanie: pierwsze trafienie = stop i potwierdzenie, potem jazda do człowiek
   const p = { cls: CLS.person, cx: 0.5, h: 0.4, bot: 0.8 };
   r = b.update({ dets: [p], scan: free, yaw: 10 }, 300); assert.equal(r.move, "stop", "pierwsze trafienie – stop");
   r = b.update({ dets: [p], scan: free, yaw: 10 }, 450); r = b.update({ dets: [p], scan: free, yaw: 10 }, 600);
-  assert.equal(r.sub, "approach"); assert.equal(r.move, "turnRight", "potwierdzone – obraca się do celu");
+  assert.equal(r.sub, "approach"); assert.match(r.move, /Right/, "potwierdzone – skręca do celu");
 });
 t("szukanie: fałszywe trafienie (raz) – po 1,5 s szuka dalej", () => {
   const b = new Brain({ useMind: false }); b.command("find", 0, 0);
@@ -493,6 +493,17 @@ t("blisko = wysoka ramka i stopy przy dolnej krawędzi kadru", () => {
   assert.notEqual(r.say, "Jestem!", "stopy jeszcze w kadrze – dalej niż ~0,5 m"); assert.match(r.move, /forward|slow/);
   r = b.update({ dets: [{ cls: CLS.person, cx: 0, h: 0.95, bot: 0.99 }], scan: free, yaw: 0 }, 200);
   assert.equal(r.say, "Jestem!");
+});
+t("jazda do człowieka w kadrze: łagodny skręt (moce kół), nie mocny obrót", () => {
+  const b = new Brain({ confirmHits: 1 }); b.command("come", 0);
+  const r = b.update({ dets: [{ cls: CLS.person, cx: 0.4, h: 0.3, bot: 0.7 }], scan: free }, 100);
+  assert.equal(r.move, "forwardRight"); assert.ok(r.motors && r.motors.l > r.motors.r && r.motors.r > 0, JSON.stringify(r.motors));
+});
+t("zgubiony na chwilę: wolno w stronę, gdzie był, zanim zacznie pełne szukanie", () => {
+  const b = new Brain({ confirmHits: 1, useMind: false }); b.command("come", 0, 0);
+  b.update({ dets: [{ cls: CLS.person, cx: 0.5, h: 0.3, bot: 0.7 }], scan: free, yaw: 0 }, 100);
+  const r = b.update({ dets: [], scan: free, yaw: 0 }, 1500);   // zniknął z kadru
+  assert.equal(r.sub, "reacquire"); assert.equal(r.move, "turnRightSlow");
 });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

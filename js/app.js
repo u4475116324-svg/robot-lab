@@ -1,18 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.3";
-import { GridMap } from "./map.js?v=0.7.3";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.3";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.3";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.3";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.7.3";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.4";
+import { GridMap } from "./map.js?v=0.7.4";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.4";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.4";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.4";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.7.4";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.7.3";
+const VERSION = "0.7.4";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -91,6 +91,7 @@ function downloadLog() {
 }
 
 /* ---------- czujniki (tryb bez mapy; w ARCore obrót bierzemy z pozycji) ---------- */
+let dmBound = false;
 function startSensors() {
   let gotGyro = false, gotGrav = false;
   const setUp = (v) => { const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n); sensors.tiltDeg = (Math.atan2(-sensors.up[2], sensors.up[1]) * 180) / Math.PI; };
@@ -107,18 +108,19 @@ function startSensors() {
       const gy = new Gyroscope({ frequency: 60 }); let last = null;
       gy.addEventListener("reading", () => { const t = gy.timestamp;
         if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up; sensors.yaw += ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * dt * 180) / Math.PI; }
-        last = t; gotGyro = true; sensors.source = "żyroskop"; });
+        last = t; if (!gotGyro) $("#sensorWarn").hidden = true; gotGyro = true; sensors.source = "żyroskop"; });
       gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name })); gy.start();
     }
   } catch (e) { log("sensor-error", { what: "gyro", err: e.message }); }
   let lastT = null, lp2 = null;
+  if (dmBound) return; dmBound = true;   // ponowna próba (retrySensors) nie dokłada drugiego słuchacza
   window.addEventListener("devicemotion", (e) => {
     const a = e.accelerationIncludingGravity, r = e.rotationRate;
     if (!gotGrav && a && a.x != null) { const v = [a.x, a.y, a.z]; lp2 = lp2 ? lp2.map((x, i) => x * 0.9 + v[i] * 0.1) : v; setUp(lp2); }
     const now = performance.now();
     if (!gotGyro && !arRunning && r && r.alpha != null && lastT != null) {
       const dt = Math.min(0.2, (now - lastT) / 1000), u = sensors.up;
-      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt; sensors.source = "devicemotion";
+      sensors.yaw += (r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]) * dt; if (sensors.source === "brak") $("#sensorWarn").hidden = true; sensors.source = "devicemotion";
     }
     lastT = now;
   });
@@ -128,6 +130,9 @@ function startSensors() {
     if (sensors.source === "brak") {
       $("#sensorWarn").hidden = false;
       log("sensor-warning", { msg: "brak czujnika obrotu – obrót liczony z czasu", rate: settings.turnRateDps });
+      // co mówi przeglądarka o zgodzie (Chrome nie pokazuje pytania o czujniki – ma tylko „zezwalaj / blokuj”)
+      Promise.all(["gyroscope", "accelerometer"].map((n) => navigator.permissions?.query({ name: n }).then((r) => `${n}: ${r.state}`).catch(() => `${n}: ?`)))
+        .then((st) => { $("#sensorState").textContent = "Stan zgody w przeglądarce: " + st.join(", "); log("sensor-permission", { st }); });
     }
   }, 2000);
 }
@@ -382,7 +387,7 @@ function decide(now) {
   if (!scan && arRunning) scan = { front: 0, leftFree: 0, rightFree: 0, freestAngle: 0, blind: true };
   // brak żyroskopu (Chrome bez zgody na czujniki ruchu): obrót szacowany z czasu i komendy silników
   if (!arRunning && sensors.source === "brak") {
-    const dt = Math.min(0.3, (now - (yawEstAt || now)) / 1000), k = { turnLeft: 1, turnRight: -1, forwardLeft: 0.3, forwardRight: -0.3 }[lastMoveSent] || 0;
+    const dt = Math.min(0.3, (now - (yawEstAt || now)) / 1000), k = { turnLeft: 1, turnRight: -1, turnLeftSlow: 0.55, turnRightSlow: -0.55, forwardLeft: 0.3, forwardRight: -0.3 }[lastMoveSent] || 0;
     sensors.yaw += k * settings.turnRateDps * (settings.turnSpeed / 40) * dt;
   }
   yawEstAt = now;
@@ -927,6 +932,9 @@ function drawRadar(c, W, H) {
 /* ---------- start ---------- */
 let arOk = false;
 $("#btnStart").onclick = startCameraMode;
+// ponowna próba czujników po dotknięciu przycisku (np. po zmianie zgody w ustawieniach Chrome)
+function retrySensors() { if (sensors.source === "brak") { try { startSensors(); } catch {} } }
+["#btnStart", "#btnStartAr", "#btnStartPlay"].forEach((id) => $(id).addEventListener("click", retrySensors));
 $("#btnStartAr").onclick = () => startArMode(false);
 $("#btnHandMap").onclick = () => startArMode(true);
 $("#btnStartPlay").onclick = () => startArMode(false, true);
