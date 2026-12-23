@@ -1,6 +1,6 @@
 // Testy logiki robota w Node: komendy, skan na syntetycznej scenie, zachowania.
 import assert from "node:assert/strict";
-import { parseIntent, parseCommand, floorScan, scanFromPoints, Brain, DEFAULTS, CLS } from "../js/brain.js";
+import { parseIntent, parseCommand, matchCommand, floorScan, scanFromPoints, Brain, DEFAULTS, CLS } from "../js/brain.js";
 import { GridMap } from "../js/map.js";
 
 let fails = 0;
@@ -452,6 +452,18 @@ t("jazda ciągła: utknął -> pyta większy model i wykonuje jego radę", () =>
   assert.ok(asked && asked.task === "stuck" && asked.t > 11000 && asked.t < 14000, JSON.stringify(asked));
   assert.ok(says.some((s) => /Utknąłem/.test(s)), says.join(" | "));
   assert.equal(after[0], "turnRight", "wykonał radę: " + after.slice(0, 3).join(","));
+});
+t("kierunek przy obrotach i porównanie „na ucho” przekręconych komend", () => {
+  assert.equal(parseIntent("kręć się w prawo"), "spinRight"); assert.equal(parseIntent("zakręć się"), "spin");
+  assert.equal(parseIntent("obróć się w prawo"), "right90"); assert.equal(parseIntent("obróć się w lewo"), "left90"); assert.equal(parseIntent("obróć się"), "turn");
+  assert.equal(matchCommand("szukam nie").intent, "find"); assert.equal(matchCommand("sukaj mnie").intent, "find");
+  assert.equal(matchCommand("Robik, szukaj mnie", ["Robik"]).intent, "find");
+  assert.equal(matchCommand("jak tam w pracy"), null); assert.equal(matchCommand("no i co teraz"), null);
+});
+t("obrót o 90° w prawo kończy się po 90°", () => {
+  const b = new Brain({}); b.command("right90", 0, 0);
+  let r = b.update({ dets: [], scan: free, yaw: 0 }, 100); assert.equal(r.move, "turnRight");
+  r = b.update({ dets: [], scan: free, yaw: -95 }, 1500); assert.equal(b.state, "idle");
 });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

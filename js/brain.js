@@ -35,7 +35,7 @@ export function parseCommand(text) {
   if (/(co umiesz|co potrafisz|jakie komendy|\bpomoc\b)/.test(n)) return { intent: "help" };
   if (/(jak sie nazywasz|jak masz na imie|kim jestes|twoje imie)/.test(n)) return { intent: "name" };
   if (/(zatancz|tancz|taniec|potancz)/.test(n)) return { intent: "dance" };
-  if (/(zakrec sie|krec sie|w kolko|baczek)/.test(n)) return { intent: "spin" };
+  if (/(zakrec sie|krec sie|zakrec|w kolko|baczek)/.test(n)) return { intent: /\bprawo\b/.test(n) ? "spinRight" : "spin" };
   if (/(sztuczk)/.test(n)) return { intent: "trick" };
   if (/(miau|zamiaucz|pomiaucz)/.test(n)) return { intent: "meow" };
   if (/(mrucz|zamrucz)/.test(n)) return { intent: "purr" };
@@ -51,7 +51,7 @@ export function parseCommand(text) {
   if (/(chowaj|schowaj|ukryj|uciekaj)/.test(n)) return { intent: "hide" };
   if (/(szukaj|znajdz)/.test(n)) return { intent: "find" };
   if (/(chodz|do mnie|przyjdz|przyjedz|podjedz|tutaj|\btu\b)/.test(n)) return { intent: "come" };
-  if (/(obroc|odwroc|zawroc|dookola)/.test(n)) return { intent: "turn" };
+  if (/(obroc|odwroc|zawroc|dookola)/.test(n)) return { intent: /\bprawo\b/.test(n) ? "right90" : /\blewo\b/.test(n) ? "left90" : "turn" };
   if (/(do tylu|cofnij|wstecz|tyl\b)/.test(n)) return { intent: "back" };
   if (/\blewo\b/.test(n)) return { intent: "left" };
   if (/\bprawo\b/.test(n)) return { intent: "right" };
@@ -59,6 +59,36 @@ export function parseCommand(text) {
   return null;
 }
 export const parseIntent = (text) => (parseCommand(text) || {}).intent || null;
+
+// Typowe komendy do porównania „na ucho” (gdy rozpoznawanie mowy przekręci słowo: „szukam nie”, „sukaj mnie”…)
+const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź", "szukaj mnie", "znajdź mnie", "goń kota", "szukaj kota",
+  "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
+  "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
+  "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę"];
+function lev(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
+  for (let i = 1; i <= m; i++) { cur[0] = i; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); [prev, cur] = [cur, prev]; }
+  return prev[n];
+}
+// names – słowa, którymi woła się robota („robik”, „robot”, „kotek”) – pomijane przy porównaniu
+export function fuzzyCommand(text, names = []) {
+  const skip = new Set(["robot", "robocie", "kotek", "kotku", "kici", ...names.map(normalize)]);
+  const words = normalize(text).split(" ").filter((w) => w && !skip.has(w));
+  if (!words.length || words.length > 5) return null;
+  const t = words.join(" ");
+  let best = null;
+  for (const ph of COMMAND_PHRASES) {
+    const p = normalize(ph), sim = 1 - lev(t, p) / Math.max(t.length, p.length);
+    if (!best || sim > best.sim) best = { ph, sim };
+  }
+  if (!best || best.sim < 0.72) return null;
+  const cmd = parseCommand(best.ph);
+  return cmd ? { ...cmd, fuzzy: best.ph, sim: +best.sim.toFixed(2) } : null;
+}
+// komenda z tekstu: najpierw reguły, potem porównanie „na ucho”
+export function matchCommand(text, names = []) { return parseCommand(text) || fuzzyCommand(text, names); }
 
 /* ------------------------- skan przeszkód z mapy głębi (tryb kamery) ------------------------- */
 
@@ -132,6 +162,7 @@ export const STATE_NAMES = {
 export const TRICKS = {
   dance:  [["turnLeft", 350], ["turnRight", 350], ["turnLeft", 350], ["turnRight", 350], ["back", 300], ["forward", 300], ["turnLeft", 1200], ["stop", 200]],
   spin:   [["turnLeft", 2600], ["stop", 200]],
+  spinRight: [["turnRight", 2600], ["stop", 200]],
   wiggle: [["turnLeft", 220], ["turnRight", 440], ["turnLeft", 220], ["stop", 100]],
   greet:  [["turnLeft", 200], ["turnRight", 400], ["turnLeft", 200], ["back", 200], ["forward", 200], ["stop", 100]],
   tilt:   [["turnRight", 180], ["stop", 400], ["turnLeft", 180], ["stop", 100]],
@@ -170,6 +201,9 @@ export class Brain {
       case "left": return go("manual", "left", "W lewo.");
       case "right": return go("manual", "right", "W prawo.");
       case "turn": return go("manual", "turn", "Obracam się.");
+      case "left90": return go("manual", "left90", "Obracam się w lewo.");
+      case "right90": return go("manual", "right90", "Obracam się w prawo.");
+      case "spinRight": this.startTrick("spinRight", now, yaw); return null;
       case "dance": case "spin": case "wiggle": case "greet": case "tilt": this.startTrick(intent, now, yaw); return null;
       default: return null;
     }
@@ -283,6 +317,8 @@ export class Brain {
           case "left": if (turned >= 45 || el > 4000) return out("stop", null, true); return out("turnLeft");
           case "right": if (turned >= 45 || el > 4000) return out("stop", null, true); return out("turnRight");
           case "turn": if (turned >= 180 || el > 8000) return out("stop", null, true); return out("turnLeft");
+          case "left90": if (turned >= 90 || el > 5000) return out("stop", null, true); return out("turnLeft");
+          case "right90": if (turned >= 90 || el > 5000) return out("stop", null, true); return out("turnRight");
         }
         return out("stop", null, true);
       }

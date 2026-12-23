@@ -1,18 +1,18 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.9";
-import { GridMap } from "./map.js?v=0.6.9";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.9";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.9";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.9";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.6.9";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, matchCommand, normalize, floorScan, scanFromPoints } from "./brain.js?v=0.7.0";
+import { GridMap } from "./map.js?v=0.7.0";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.7.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.7.0";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.7.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.7.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.9";
+const VERSION = "0.7.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -34,7 +34,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: false, maxWords: 5, robotName: "Robik", navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
+  arDepthModel: false, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -48,7 +48,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -122,7 +122,14 @@ function startSensors() {
     }
     lastT = now;
   });
-  setTimeout(() => log("sensors", { source: sensors.source, gyro: gotGyro, gravity: gotGrav, tilt: sensors.tiltDeg }), 2000);
+  setTimeout(() => {
+    log("sensors", { source: sensors.source, gyro: gotGyro, gravity: gotGrav, tilt: sensors.tiltDeg });
+    // bez czujnika obrotu „rozglądanie się po 45°” nie wie, kiedy przestać – liczymy obrót z czasu i prosimy o zgodę
+    if (sensors.source === "brak") {
+      $("#sensorWarn").hidden = false;
+      log("sensor-warning", { msg: "brak czujnika obrotu – obrót liczony z czasu", rate: settings.turnRateDps });
+    }
+  }, 2000);
 }
 
 /* ---------- głos robota ---------- */
@@ -171,26 +178,32 @@ function startListening(cont = false) {
   rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = false; rec.continuous = cont; rec.maxAlternatives = 3;
   rec.onresult = (e) => {
     const res = e.results[e.results.length - 1];
-    let cmd = null, heard = res[0].transcript;
-    for (let i = 0; i < res.length && !cmd; i++) { cmd = parseCommand(res[i].transcript); if (cmd) heard = res[i].transcript; }
+    const names = [settings.robotName || ""].filter(Boolean);
+    const alts = []; for (let i = 0; i < res.length; i++) alts.push(res[i].transcript);
+    // komenda: reguły na wszystkich wersjach z rozpoznawania, dopiero potem porównanie „na ucho”
+    let cmd = null, heard = alts[0];
+    for (const a of alts) { cmd = parseCommand(a); if (cmd) { heard = a; break; } }
+    if (!cmd) for (const a of alts) { cmd = matchCommand(a, names); if (cmd) { heard = a; break; } }
+    const nHeard = normalize(heard), nName = normalize(settings.robotName || "");
+    const addressed = /\b(robot|robocie|kotek|kotku|kici)/.test(nHeard) || (nName && nHeard.includes(nName));
     // nie słuchaj samego siebie (także echa tuż po wypowiedzi) – ale „stop” działa zawsze
     const isStop = cmd && cmd.intent === "stop";
     if (!isStop && (speechSynthesis.speaking || performance.now() - lastSpokeAt < 800)) { log("heard-ignored", { text: heard, why: "echo" }); return; }
+    // słuchanie ciągłe przy innych domownikach: komenda tylko z imieniem („Robik, szukaj mnie”) – stop zawsze
+    if (continuous && settings.needName && !isStop && !addressed) {
+      $("#heard").textContent = `„${heard}” (bez imienia – nie do mnie)`;
+      log("heard-ignored", { text: heard, why: "no-name", alts }); return;
+    }
     // w trybie ciągłym rozmowa w pokoju nie może sterować robotem: tylko krótkie komendy (stop – zawsze)
-    const words = heard.trim().split(/\s+/).length;
-    if (cmd && continuous && cmd.intent !== "stop" && words > (settings.maxWords || 5)) {
+    const words = heard.trim().split(/\s+/).length - (addressed ? 1 : 0);
+    if (cmd && continuous && !isStop && words > (settings.maxWords || 5)) {
       $("#heard").textContent = `„${heard}” (za długie – to chyba rozmowa, nie komenda)`;
       log("heard-ignored", { text: heard, why: "long", words }); return;
     }
-    $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}` : " (nie rozumiem)");
-    log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, conf: +(res[0].confidence || 0).toFixed(2) });
+    $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}${cmd.fuzzy ? ` (zrozumiałem jako „${cmd.fuzzy}”)` : ""}` : " (nie rozumiem)");
+    log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, fuzzy: cmd && cmd.fuzzy, alts, conf: +(res[0].confidence || 0).toFixed(2) });
     if (cmd) doCommand(cmd.intent, cmd.arg);
-    else {
-      // nie zrozumiał: reaguje tylko, gdy mówiono do niego (przycisk mikrofonu albo imię / „robot” / „kotek”)
-      const name = (settings.robotName || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const n = heard.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      if (!continuous || /robot|kotek|kici/.test(n) || (name && n.includes(name))) reactConfused(n.trim() === name || /^(robot|kotek|kici\S*)$/.test(n.trim()));
-    }
+    else if (!continuous || addressed) reactConfused(nName ? nHeard.trim() === nName || /^(robot|kotek|kici\S*)$/.test(nHeard.trim()) : false);
   };
   rec.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") log("sr-error", { err: e.error }); };
   rec.onend = () => { listening = false; updateMicUi(); if (continuous) setTimeout(() => startListening(true), 250); };
@@ -361,7 +374,14 @@ function decide(now) {
   let scan = now - lastScanAt < 1500 ? lastScan : null;
   // w trybie z mapą brak świeżej głębi = „nie widzę” (stop), a nie „droga wolna”
   if (!scan && arRunning) scan = { front: 0, leftFree: 0, rightFree: 0, freestAngle: 0, blind: true };
+  // brak żyroskopu (Chrome bez zgody na czujniki ruchu): obrót szacowany z czasu i komendy silników
+  if (!arRunning && sensors.source === "brak") {
+    const dt = Math.min(0.3, (now - (yawEstAt || now)) / 1000), k = { turnLeft: 1, turnRight: -1, forwardLeft: 0.3, forwardRight: -0.3 }[lastMoveSent] || 0;
+    sensors.yaw += k * settings.turnRateDps * dt;
+  }
+  yawEstAt = now;
   const res = brain.update({ dets: lastDets, scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  lastMoveSent = res.move;
   lastRes = res;
   if (res.say) say(res.say);
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
@@ -428,7 +448,7 @@ async function startCameraMode() {
 let arDepth = null, grabN = 0, modelScale = 1, depthModelN = 0;
 // statystyki trybu mapy: klatki ARCore, detekcje i głębie na sekundę, opóźnienie od klatki do wyniku
 const arStat = { frames: 0, det: 0, depth: 0, lat: [], t: performance.now(), out: { fps: 0, det: 0, depth: 0, lat: 0 } };
-let frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
+let yawEstAt = 0, lastMoveSent = "stop", frontHist = [], lastTmpDecay = 0, verifying = false, verifySince = 0, verifyWarned = false, lastPoseLogAt = 0, trackWasLost = false, lostSince = 0, lastGoodPose = null, guard = new PoseGuard(), handMode = false, glitch = null, snaps = [], lastSnapAt = 0, lastLostAt = -1e9, fix = new PoseFix(), prevRaw = null, prevFixed = null, recoverUntil = 0, mapPauseUntil = 0, lastMatchAt = 0, fixStat = { jumps: 0, matches: 0 };
 let ar = null, arRunning = false, arDet = null, detBusy = false, floorState = {}, lastDepthAt = 0, lastDecideAt = 0, lastMapDraw = 0, lastSave = 0;
 async function startArMode(hand = false) {
   if (running || arRunning) return;
