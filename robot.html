@@ -52,10 +52,31 @@
   html.ar .aronly { display:block; }
   html.ar button.aronly { display:inline-block; }
   html.ar #ui { max-height:100vh; overflow-y:auto; }
+  /* mordka kota */
+  #face { position: fixed; inset: 0; z-index: 9999; background: #000; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
+  #face[hidden] { display: none; }
+  #face svg { width: min(80vw, 60vh); height: auto; }
+  #faceEyes { transition: transform .25s ease-out; }
+  #faceEyes circle { fill: #e9f3ff; transform-box: fill-box; transform-origin: center; transition: transform .08s; }
+  #faceEyes.blink circle { transform: scaleY(0.08); }
+  #face.seen #faceEyes circle { transform: scale(1.25); }
+  #face.seen #faceEyes.blink circle { transform: scale(1.25, 0.08); }
+  #face.sleepy #faceEyes circle { transform: scaleY(0.15); }
+  #face .mouth { fill: none; stroke: #e9f3ff; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+  #faceHint { position: absolute; bottom: 24px; color: #555; font-size: 14px; transition: opacity 1s; }
+  html.face #ui > :not(#face) { visibility: hidden; }
 </style>
 </head>
 <body>
 <div id="ui">
+<div id="face" hidden>
+  <svg viewBox="0 0 300 200" aria-label="mordka kota">
+    <g id="faceEyes"><circle cx="95" cy="80" r="16"/><circle cx="205" cy="80" r="16"/></g>
+    <!-- „ω” – trójka na boku -->
+    <path class="mouth" d="M118 128 q16 22 32 0 q16 22 32 0"/>
+  </svg>
+  <div id="faceHint">dotknij dwa razy, żeby wrócić · albo powiedz „pokaż ekran”</div>
+</div>
 <header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./" class="noar">menu</a></header>
 <div id="errBox" hidden style="margin:8px 10px;padding:10px;border:1px solid #ff5c5c;border-radius:10px;color:#ff9b9b;font-size:13px;white-space:pre-wrap"></div>
 
@@ -104,6 +125,7 @@
   </div>
   <div class="row">
     <button id="btnRemember">📍 Zapamiętaj miejsce</button>
+    <button id="btnFace">😺 Mordka</button>
     <button data-cmd="where">Gdzie jesteś?</button>
     <button id="btnUndoMap" class="aronly">↶ Cofnij mapę (~10 s)</button>
   </div>
@@ -132,6 +154,8 @@
       <label>Model detekcji <select id="set-det"></select></label>
       <label>Model głębi <select id="set-depth"></select></label>
       <label>Wysokość kamery (cm) <input type="number" id="set-camHeightCm" step="1" min="3" max="100"></label>
+      <label>Która kamera (bez mapy) <select id="set-camera"><option value="user">przednia (od strony ekranu)</option><option value="environment">tylna</option></select></label>
+      <p class="dim" style="margin:0">Tryb z mapą (ARCore) zawsze używa tylnej kamery – tak działa ARCore.</p>
       <label>Kamera (bez mapy) <select id="set-res"><option value="320x240">320×240</option><option value="640x480">640×480</option></select></label>
       <label class="chk"><input type="checkbox" id="set-tiltAuto"> pochylenie z czujnika</label>
       <label>Pochylenie ręczne (°) <input type="number" id="set-tiltDeg" step="1"></label>
@@ -185,6 +209,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.6.4"></script>
+<script type="module" src="js/app.js?v=0.6.5"></script>
 </body>
 </html>

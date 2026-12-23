@@ -1,16 +1,16 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.4";
-import { GridMap } from "./map.js?v=0.6.4";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.4";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.4";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.5";
+import { GridMap } from "./map.js?v=0.6.5";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.5";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.5";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.4";
+const VERSION = "0.6.5";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -31,7 +31,7 @@ const settings = Object.assign({
   camHeightCm: 15, tiltAuto: true, tiltDeg: DEFAULTS.tiltDeg, vfovDeg: DEFAULTS.vfovDeg,
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
-  det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480",
+  det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
   arDepthModel: false, maxWords: 5, pathCheck: true, segSize: "256", robotHeightCm: 25,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
@@ -41,7 +41,7 @@ if (!settings.mig057) { settings.arDepthModel = false; settings.mig057 = true; s
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
-  ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"],
+  ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
   ["arDepthModel", "checkbox"], ["maxWords", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"],
@@ -251,6 +251,8 @@ function currentPose() { return arRunning && lastPose ? lastPose : null; }
 function doCommand(intent, arg) {
   log("command", { intent, arg });
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
+  if (intent === "face") { showFace(true); return; }
+  if (intent === "screen") { showFace(false); return say("Jestem."); }
   if (handMode && !["remember", "stop", "where"].includes(intent)) return say("Teraz tylko mapuję. Powiedz na przykład: tu jest kuchnia.");
   const now = performance.now(), pose = currentPose();
   switch (intent) {
@@ -341,6 +343,7 @@ function decide(now) {
   if (res.need && !res.need.waiting) runMind(res.need.task, { forBrain: true });
   if (brain.checkReq) { pendingCheck = brain.checkReq; brain.checkReq = null; }
   showMove(res.move, res.state, res.sub, res.detail);
+  if (faceOn) faceUpdate(res);
   cue(res.move, res.state, res.detail); sendMotors(res.move);
   if (!arRunning || ++cycleLogN % 3 === 0) log("cycle", {
     state: res.state, sub: res.sub, move: res.move, seg: brain.seg ? brain.seg.phase : null, det: res.detail, front: scan && !scan.blind ? +scan.front.toFixed(2) : null, rawFront: scan && scan.rawFront != null ? +scan.rawFront.toFixed(2) : null,
@@ -358,7 +361,7 @@ const video = $("#cam");
 let stream = null, running = false, wakeLock = null, det = null, depth = null;
 async function startCamera() {
   const [w, h] = settings.res.split("x").map(Number);
-  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: w }, height: { ideal: h } }, audio: false });
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: settings.camera === "environment" ? "environment" : "user" }, width: { ideal: w }, height: { ideal: h } }, audio: false });
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
@@ -495,6 +498,41 @@ function startPathCheck(f, req) {
     if (sg) drawCheck(sg, r);
     log("path-check", { free: +r.free.toFixed(2), why: r.why, nSeg: r.nSeg, nDepth: r.nDepth, scale: scale && +scale.toFixed(2), ms: Math.round(performance.now() - t0) });
   })().catch((e) => { log("path-check-error", { err: e.message }); brain.setPathCheck({ id: req.id, free: 0.6, why: "error" }); }).finally(() => { checkBusy = false; });
+}
+/* ---------- mordka kota: czarny ekran (AMOLED prawie nie świeci), dwie kropki-oczy i „ω” ---------- */
+let faceOn = false, faceLook = 0, faceLookT = 0, blinkTimer = null;
+function showFace(on) {
+  faceOn = on; $("#face").hidden = !on; document.documentElement.classList.toggle("face", on);
+  log("face", { on });
+  if (on) {
+    navigator.wakeLock?.request("screen").then((w) => { if (!wakeLock) wakeLock = w; }).catch(() => {});
+    $("#faceHint").style.opacity = 1; setTimeout(() => ($("#faceHint").style.opacity = 0), 3000);
+    scheduleBlink();
+  } else clearTimeout(blinkTimer);
+}
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  blinkTimer = setTimeout(() => {
+    if (!faceOn) return;
+    const eyes = $("#faceEyes"); eyes.classList.add("blink"); setTimeout(() => eyes.classList.remove("blink"), 160);
+    if (Math.random() < 0.25) setTimeout(() => { eyes.classList.add("blink"); setTimeout(() => eyes.classList.remove("blink"), 140); }, 320);   // czasem podwójne mrugnięcie
+    scheduleBlink();
+  }, 2500 + Math.random() * 3500);
+}
+// oczy patrzą na człowieka/kota, przy obrocie – w stronę obrotu; gdy coś widzi – większe oczy
+function faceUpdate(res) {
+  const now = performance.now();
+  const seen = lastDets.filter((d) => d.cls === 0 || d.cls === 15).sort((a, b) => b.h - a.h)[0];
+  let target = 0;
+  if (seen) target = Math.max(-1, Math.min(1, seen.cx * 2));
+  else if (/Left/.test(res.move)) target = -0.7;
+  else if (/Right/.test(res.move)) target = 0.7;
+  else if (now - faceLookT > 4000) { faceLookT = now; target = Math.random() < 0.5 ? 0 : (Math.random() - 0.5) * 1.2; }
+  else target = faceLook;
+  faceLook += (target - faceLook) * 0.25;
+  $("#faceEyes").style.transform = `translateX(${(faceLook * 18).toFixed(1)}px)`;
+  $("#face").classList.toggle("seen", !!seen);
+  $("#face").classList.toggle("sleepy", res.state === "hidden");
 }
 function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
 let frameErrs = new Set();
@@ -791,6 +829,9 @@ $("#btnUndoMap").onclick = () => {
   map.occ.set(snap.occ); map.trail.length = Math.min(map.trail.length, snap.trailN); snaps = snaps.filter((q) => q.t <= snap.t);
   saveMap(); log("map-undo", {}); say("Cofnąłem mapę o kilka sekund.");
 };
+$("#btnFace").onclick = () => showFace(true);
+$("#face").addEventListener("dblclick", () => showFace(false));
+{ let lastTap = 0; $("#face").addEventListener("touchend", (e) => { const t = performance.now(); if (t - lastTap < 350) { e.preventDefault(); showFace(false); } lastTap = t; }); }
 $("#btnRemember").onclick = () => { const n = prompt("Nazwa miejsca (np. kuchnia, kryjówka):"); if (n) doCommand("remember", n); };
 $("#btnMindLoad").onclick = async () => { if (await ensureMind()) say("Mój mądry tryb jest gotowy."); };
 $("#ver").textContent = "v" + VERSION;

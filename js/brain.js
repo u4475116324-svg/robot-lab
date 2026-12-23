@@ -28,6 +28,9 @@ export function parseCommand(text) {
   if (m) return { intent: "remember", arg: m[1].trim() };
   m = n.match(/\b(?:jedz|idz|pojedz|podjedz|wracaj|wroc|jedziemy|zawiez sie)\s+(?:do|na|w|we)\s+(.+)$/);
   if (m && !/\bkot/.test(m[1]) && !/\b(mnie|nas)\b/.test(m[1])) return { intent: "goto", arg: m[1].trim() };
+  // ekran: mordka kota (przed „kot”, bo „tryb kota” to nie gonienie)
+  if (/(mordk|minke|minka|buzk|wygas|zgas|wylacz ekran|tryb kota|spij ekran)/.test(n)) return { intent: "face" };
+  if (/(pokaz ekran|wlacz ekran|obudz|zapal ekran)/.test(n)) return { intent: "screen" };
   if (/\bkot/.test(n)) return { intent: "chase" };
   if (/(co widzisz|co tam jest|co jest przed|rozejrzyj|popatrz|opisz)/.test(n)) return { intent: "look" };
   if (/(gdzie jestes|gdzie teraz jestes)/.test(n)) return { intent: "where" };

@@ -387,5 +387,9 @@ t("sprawdzanie drogi przed krokiem: robot jedzie tylko tyle, ile jest wolne, a p
   assert.ok(checks >= 2, "sprawdzał drogę przed krokami: " + checks);
   assert.ok(minGap > 0.1, "zatrzymał się przed przeszkodą (najbliżej " + minGap.toFixed(2) + " m)");
 });
+t("komendy mordki kota", () => {
+  assert.equal(parseIntent("pokaż mordkę"), "face"); assert.equal(parseIntent("tryb kota"), "face"); assert.equal(parseIntent("wygaś ekran"), "face");
+  assert.equal(parseIntent("pokaż ekran"), "screen"); assert.equal(parseIntent("goń kota"), "chase");
+});
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);
