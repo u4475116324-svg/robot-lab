@@ -172,6 +172,7 @@
 
 <section>
   <button id="btnMic">🎤 Powiedz komendę</button>
+  <button id="btnVoice" title="Mowa robota – do testów; kocie dźwięki działają zawsze">🔇 Mowa: wył.</button>
   <div class="row"><label class="dim"><input type="checkbox" id="chkCont"> słuchaj ciągle (bez przycisku)</label></div>
   <div class="cmds">
     <button data-cmd="come">Chodź</button>
@@ -223,8 +224,8 @@
       <label>Potwierdzenie celu (klatek w 1,5 s) <input type="number" id="set-confirmHits" step="1" min="1" max="8"></label>
       <label>„Jestem” przy człowieku (wys. ramki) <input type="number" id="set-personNear" step="0.05"></label>
       <label>„Mam kota” (wys. ramki) <input type="number" id="set-catNear" step="0.05"></label>
-      <label class="chk"><input type="checkbox" id="set-cues"> mów polecenia ruchu</label>
-      <label class="chk"><input type="checkbox" id="set-voice"> głos robota</label>
+      <label class="chk"><input type="checkbox" id="set-cues"> mów polecenia ruchu (do testów)</label>
+      <label class="chk"><input type="checkbox" id="set-voice"> robot mówi zdania (do testów; bez tego tylko napisy na ekranie i kocie dźwięki)</label>
       <label class="chk"><input type="checkbox" id="set-flipY"> obraz z ARCore odwrócony (zmień, jeśli podgląd jest do góry nogami)</label>
       <label>Jazda do celu (tryb z mapą) <select id="set-navMode">
         <option value="segments">odcinkami: obrót → stop i sprawdzenie drogi → prosto</option>
@@ -271,6 +272,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.6.7"></script>
+<script type="module" src="js/app.js?v=0.6.8"></script>
 </body>
 </html>

@@ -1,17 +1,17 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.7";
-import { GridMap } from "./map.js?v=0.6.7";
-import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.7";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.7";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.7";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, parseCommand, floorScan, scanFromPoints } from "./brain.js?v=0.6.8";
+import { GridMap } from "./map.js?v=0.6.8";
+import { ARSession, arSupported, classifyPoints, unprojectDepthMap, depthScale, unprojectPoint, boxDepth, PoseFix, PoseGuard, judgeView, freeAhead } from "./xr.js?v=0.6.8";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.6.8";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.6.8";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.6.7";
+const VERSION = "0.6.8";
 
 // stan współdzielony
 const sensors = { yaw: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -39,6 +39,8 @@ const settings = Object.assign({
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 // 0.5.7: model głębi psuł mapę (skala względem ARCore skakała 0,3–0,6) – jednorazowo wyłączony; można włączyć w ustawieniach
 if (!settings.mig057) { settings.arDepthModel = false; settings.mig057 = true; saveSettings(); }
+// 0.6.8: mowa robota (zdania i polecenia ruchu) domyślnie wyłączona – tylko do testów; kocie dźwięki zostają
+if (!settings.mig068) { settings.voice = false; settings.cues = false; settings.mig068 = true; saveSettings(); }
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
@@ -55,6 +57,7 @@ function bindSettings() {
       settings[key] = type === "checkbox" ? el.checked : type === "number" ? Number(el.value) : el.value;
       saveSettings(); applyBrainConfig();
       if (key === "flipY" && ar) ar.flipY = settings.flipY;
+      if (key === "voice" || key === "cues") updateVoiceBtn();
     };
   }
 }
@@ -136,6 +139,13 @@ function speak(text, { priority = false } = {}) {
   speechSynthesis.speak(u);
 }
 let lastSpokeAt = 0;
+// szybki przełącznik na głównym ekranie: mowa robota (zdania + polecenia ruchu) wł./wył.
+function updateVoiceBtn() { const on = settings.voice || settings.cues; $("#btnVoice").textContent = on ? "🔊 Mowa: wł." : "🔇 Mowa: wył."; $("#btnVoice").classList.toggle("on", on); }
+function toggleVoice() {
+  const on = !(settings.voice || settings.cues); settings.voice = settings.cues = on; saveSettings();
+  $("#set-voice").checked = $("#set-cues").checked = on; updateVoiceBtn();
+  if (!on) speechSynthesis.cancel(); else speak("Mowa włączona.", { priority: true });
+}
 function say(text) { if (!text) return; $("#sayLine").textContent = "🤖 " + text; log("say", { text }); if (settings.voice) speak(text, { priority: true }); }
 // „90°” -> „90 stopni”, „0,8 m” -> „0,8 metra” (do podpowiedzi głosem na początku kroku)
 const sayDetail = (d) => !d ? "" : d.endsWith("°") ? ` ${parseInt(d)} stopni` : ` ${d.replace(" m", "")} metra`;
@@ -910,6 +920,7 @@ $("#btnUndoMap").onclick = () => {
   saveMap(); log("map-undo", {}); say("Cofnąłem mapę o kilka sekund.");
 };
 document.addEventListener("pointerdown", unlockAudio, { once: true });
+$("#btnVoice").onclick = toggleVoice; updateVoiceBtn();
 $("#btnFace").onclick = () => showFace(true);
 $("#face").addEventListener("dblclick", () => showFace(false));
 { let lastTap = 0; $("#face").addEventListener("touchend", (e) => { const t = performance.now(); if (t - lastTap < 350) { e.preventDefault(); showFace(false); } lastTap = t; }); }
