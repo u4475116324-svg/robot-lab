@@ -88,7 +88,7 @@ export class World {
   under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
 }
 // przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
-export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1, act = { tau: 0.05, lag: 0.1 }, turn: withTurn = true } = {}) {
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow = false, stall = true, floorSeen = 1, act = { tau: 0.05, lag: 0.1 }, turn: withTurn = true } = {}) {
   const c = { useMind: false, hfovDeg: 51.1, camFwd: W.camF, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
   const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
@@ -97,7 +97,7 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall 
   const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (withTurn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
   says.push(b.command(cmd, 0, W.r.yaw));
   const st0 = b.state;
-  for (let i = 0; i < maxS * 20 && b.state === st0; i++) {
+  for (let i = 0; i < maxS * 20 && (b.state === st0 || (follow && b.state !== "idle")); i++) {
     t += 50; let dF = false, zF = false; const rate = Math.abs(W.r.yaw - lastYaw) / 0.05; lastYaw = W.r.yaw;
     if (i % 3 === 0) q.push({ at: t + 200, k: "d", v: W.dets() });
     if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), fit: W.lastFit, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });

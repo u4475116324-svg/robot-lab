@@ -87,7 +87,7 @@ t("chodź: osoba po prawej -> obrót w prawo, potem prosto, potem Jestem", () =>
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.75, h: 0.3 }], scan: free }, 100).move, "turnRightSlow");
   assert.equal(b.update({ dets: [{ cls: CLS.person, cx: 0.05, h: 0.4 }], scan: free }, 200).move, "forward");
   const r = b.update({ dets: [{ cls: CLS.person, cx: 0.0, h: 0.85 }], scan: free }, 300);
-  assert.equal(r.move, "stop"); assert.equal(r.say, "Jestem!"); assert.equal(b.state, "idle");
+  assert.equal(r.move, "stop"); assert.equal(r.say, "Jestem!"); assert.equal(b.state, "follow");
 });
 t("chodź: przeszkoda -> skręt w wolniejszą stronę", () => {
   const b = new Brain({ confirmHits: 1 }); b.command("come", 0);

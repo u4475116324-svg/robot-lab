@@ -1,21 +1,21 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.0";
-import { GridMap } from "./map.js?v=0.9.0";
-import { TurnModel } from "./turn.js?v=0.9.0";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.0";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, unlockAudio } from "./sounds.js?v=0.9.0";
-import { Pet, BabaJaga, isTech } from "./play.js?v=0.9.0";
-import { StallGuard } from "./stall.js?v=0.9.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.9.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.1";
+import { GridMap } from "./map.js?v=0.9.1";
+import { TurnModel } from "./turn.js?v=0.9.1";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.1";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.1";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.1";
+import { Pet, Gaze, BabaJaga, DanceStop, drawGame, smallTalk, isTech, forVoice } from "./play.js?v=0.9.1";
+import { StallGuard } from "./stall.js?v=0.9.1";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.9.1";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.9.0";
+const VERSION = "0.9.1";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -239,11 +239,12 @@ function loadVoice() {
   const pick = () => { plVoice = speechSynthesis.getVoices().find((v) => (v.lang || "").toLowerCase().startsWith("pl")) || null; };
   if ("speechSynthesis" in window) { pick(); try { speechSynthesis.addEventListener("voiceschanged", pick); } catch {} }
 }
-function speak(text, { priority = false } = {}) {
-  if (!("speechSynthesis" in window) || !text) return;
+let talking = 0;   // numer trwającej wypowiedzi, 0 = cisza
+function speak(text, { priority = false, rate = 1.1 } = {}) {
+  text = text && forVoice(text); if (!("speechSynthesis" in window) || !text) return;
   if (priority) speechSynthesis.cancel(); else if (speechSynthesis.speaking) return;
-  const u = new SpeechSynthesisUtterance(text); u.lang = "pl-PL"; if (plVoice) u.voice = plVoice; u.rate = 1.1;
-  u.onend = u.onerror = () => { lastSpokeAt = performance.now(); };
+  const u = new SpeechSynthesisUtterance(text); u.lang = "pl-PL"; if (plVoice) u.voice = plVoice; u.rate = rate; const id = talking = (speak.n = (speak.n || 0) + 1);
+  u.onend = u.onerror = () => { lastSpokeAt = performance.now(); if (talking === id) talking = 0; };
   lastSpokeAt = performance.now() + 5000;   // do końca wypowiedzi
   speechSynthesis.speak(u);
 }
@@ -273,6 +274,9 @@ function cue(move, state, detail) {
 /* ---------- rozpoznawanie mowy ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, continuous = false, stopHeardAt = -1e9;
+// robot niczym się nie zajmuje: stoi albo tylko obraca się w miejscu za człowiekiem / robi sztuczkę
+const calm = () => /^(idle|hidden|turnTo|trick)$/.test(brain.state);
+const CHAT = new Set(["greet", "games", "play", "babajaga", "dancestop", "howareyou", "thanks", "bye", "likeme", "age", "clock", "name", "help", "joke", "feed"]);
 function startListening(cont = false) {
   if (!SR) { say("Nie mam rozpoznawania mowy w tej przeglądarce."); return; }
   continuous = cont; if (listening) return;
@@ -293,16 +297,18 @@ function startListening(cont = false) {
     for (const a of alts) { cmd = parseCommand(a); if (cmd) { heard = a; break; } }
     if (!cmd) for (const a of alts) { cmd = matchCommand(a, names); if (cmd) { heard = a; break; } }
     const nHeard = normalize(heard), nName = normalize(settings.robotName || "");
-    const addressed = /\b(robot|robocie|kotek|kotku|kici)/.test(nHeard) || (nName && nHeard.includes(nName));
+    const addressed = /\b(robo[tc]|kotek|kotku|kotecz|kot\b|kici)/.test(nHeard) || (nName && nHeard.includes(nName));
     // nie słuchaj samego siebie (także echa tuż po wypowiedzi) – ale „stop” działa zawsze
     const isStop = cmd && cmd.intent === "stop";
     if (!isStop && (speechSynthesis.speaking || performance.now() - lastSpokeAt < 800)) { log("heard-ignored", { text: heard, why: "echo" }); return; }
     // słuchanie ciągłe przy innych domownikach: komenda tylko z imieniem („Robik, szukaj mnie”) – stop zawsze
-    if (continuous && settings.needName && !isStop && !addressed) {
+    // gdy świeci mordka i robot stoi, na krótkie rozmówki („cześć”, „w co się bawimy”) odpowiada też bez wołania
+    const chat = cmd && !cmd.fuzzy && faceOn && calm() && brain.state !== "hidden" && CHAT.has(cmd.intent) && heard.trim().split(/\s+/).length <= 5;
+    if (continuous && settings.needName && !isStop && !addressed && !chat) {
       $("#heard").textContent = `„${heard}” (bez imienia – nie do mnie)`;
       log("heard-ignored", { text: heard, why: "no-name", alts });
       // w czasie jazdy silniki zagłuszają mowę i z „stop” wychodzi np. „zamieć”: na krótkie, niezrozumiałe słowo robot przystaje i nasłuchuje
-      if (!cmd && heard.trim().split(/\s+/).length <= 2 && brain.state !== "idle" && brain.state !== "hidden") { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }
+      if (!cmd && heard.trim().split(/\s+/).length <= 2 && !calm()) { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }
       return;
     }
     // w trybie ciągłym rozmowa w pokoju nie może sterować robotem: tylko krótkie komendy (stop – zawsze)
@@ -314,8 +320,8 @@ function startListening(cont = false) {
     $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}${cmd.fuzzy ? ` (zrozumiałem jako „${cmd.fuzzy}”)` : ""}` : " (nie rozumiem)");
     log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, fuzzy: cmd && cmd.fuzzy, alts, conf: +(res[0].confidence || 0).toFixed(2) });
     if (cmd) doCommand(cmd.intent, cmd.arg);
-    else if (brain.state !== "idle" && brain.state !== "hidden" && brain.state !== "trick") { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }   // w trakcie zadania: nie rozumiem = przystań i posłuchaj, nie przerywaj zadania miauczeniem
-    else if (!continuous || addressed) reactConfused(nName ? nHeard.trim() === nName || /^(robot|kotek|kici\S*)$/.test(nHeard.trim()) : false);
+    else if (!calm()) { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }   // w trakcie zadania: nie rozumiem = przystań i posłuchaj, nie przerywaj zadania miauczeniem
+    else if (!continuous || addressed) reactConfused(nName ? nHeard.trim() === nName || /^(?:(?:hej|robo\S*|kot|kotek|kotku|kotecz\S*|kici\S*) ?)+$/.test(nHeard.trim()) : false);
   };
   rec.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") log("sr-error", { err: e.error }); };
   rec.onspeechstart = () => { if (brain.state !== "idle" && brain.state !== "hidden") log("speech", { state: brain.state }); };
@@ -398,8 +404,9 @@ async function runMind(task, { forBrain = false } = {}) {
 function currentPose() { return arRunning && lastPose ? lastPose : null; }
 function doCommand(intent, arg) {
   log("command", { intent, arg });
-  if (game) { if (intent === "stop") return endGame("Koniec zabawy."); return; }   // w grze robot nie jeździ: działa tylko „stop” i dotyk
-  if (intent === "babajaga") return startGame();
+  if (game) { if (intent === "stop") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); endGame("Koniec zabawy."); } return; }   // w grze robot nie jeździ: działa tylko „stop” i dotyk
+  if (intent === "babajaga" || intent === "dancestop") return startGame(intent);
+  if (intent === "play") return startGame(drawGame(lastGame));
   if (intent === "feed") { if (!faceOn) showFace(true); return react(pet.feed(performance.now())); }
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
@@ -743,7 +750,8 @@ function trick(name) { if (running || arRunning) brain.command(name, performance
 function fun(intent) {
   const name = settings.robotName || "Robik";
   switch (intent) {
-    case "greet": chirp(); setMood("happy", 2500); trick("greet"); later(500, () => say(pick(["Cześć! Miau!", "Hej, hej!", `Cześć, tu ${name}!`]))); return true;
+    case "greet": chirp(); setMood("happy", 2500); trick("greet"); pet.seenT = pet.helloT = performance.now(); later(500, () => say(smallTalk("greet", { name }))); return true;
+    case "games": case "howareyou": case "thanks": case "bye": case "likeme": case "age": case "clock": chirp(); setMood("happy", 2500); later(500, () => say(smallTalk(intent, { pet, name }))); return true;
     case "dance": beep(); setMood("dance", 4500); trick("dance"); say("Patrz, tańczę!"); return true;
     case "spin": setMood("happy", 3000); trick("spin"); say("Wiiii!"); return true;
     case "trick": return fun(pick(["dance", "spin", "meow", "greet"]));
@@ -754,7 +762,7 @@ function fun(intent) {
     case "scold": meow({ sad: true, pitch: 0.85, len: 0.9 }); setMood("sad", 3500); later(1000, () => say("Przepraszam…")); return true;
     case "joke": beep(); setMood("happy", 4000); later(400, () => say(pick(JOKES))); return true;
     case "name": chirp(); setMood("happy", 2000); later(400, () => say(`Jestem ${name}, robo-kot! Miau!`)); return true;
-    case "help": say("Umiem: chodź, szukaj mnie, goń kota, chowaj się, jedź do kuchni, zatańcz, zakręć się, miau, opowiedz żart, pobawić się w Babę Jagę, pokaż mordkę i stop."); return true;
+    case "help": say("Umiem: chodź, szukaj mnie, goń kota, chowaj się, jedź do kuchni, zatańcz, zakręć się, miau, opowiedz żart, pobawić się, pokaż mordkę i stop."); return true;
     case "sleep":
       brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop");
       showFace(true); sleeping = true; pet.sleep(); setMood("sleep", 0); purr(1.2); sayText("Dobranoc… mrr."); return true;
@@ -764,7 +772,7 @@ function fun(intent) {
 // nie zrozumiał: miauknięcie, przechylona głowa albo krótkie warknięcie (dla żartu); co trzeci raz podpowiedź
 function reactConfused(onlyName) {
   if (game) return;
-  if (onlyName) { chirp(); setMood("surprised", 1500); sayText("Mrrr? Słucham!"); return; }
+  if (onlyName) { chirp(); setMood("surprised", 1500); say("Mrrr? Słucham!"); return; }
   missN++;
   const r = Math.random();
   if (r < 0.5) { meow({ pitch: 1.1 }); setMood("confused", 2500); trick("wiggle"); sayText("Miau? Nie rozumiem."); }
@@ -807,28 +815,31 @@ function scheduleBlink() {
   }, 2500 + Math.random() * 3500);
 }
 /* ---------- zabawy na mordce: kotek reaguje na dotyk, „Baba Jaga patrzy” (logika w play.js) ---------- */
-const pet = new Pet({ now: performance.now() }), SOUNDS = { chirp, giggle, ding, fanfare, munch, beep, purr: () => purr(1.6), growl: () => growl(0.8), meow: () => meow({ pitch: 1.05 }) };
-let game = null, gameLook = null, playTimer = 0;
+const pet = new Pet({ now: performance.now() }), gaze = new Gaze(), SOUNDS = { chirp, giggle, ding, fanfare, munch, beep, purr: () => purr(1.6), growl: () => growl(0.8), meow: () => meow({ pitch: 1.05 }) };
+let lastGame = null, game = null, gameLook = null, playTimer = 0;
 function react(list) {
   for (const r of list) {
+    if (r.music !== undefined) { if (r.music) { startMusic(); if (serialWriter && running) brain.startTrick("sway", performance.now(), sensors.yaw); } else { stopMusic(); brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } }
     if (r.sound) { try { SOUNDS[r.sound](); } catch {} }
     if (r.mood !== undefined) setMood(r.mood, r.ms);
+    // obróć się do tego, kto się ruszył (w miejscu, powoli; tylko gdy mierzymy kąt, inaczej kręciłby się na ślepo)
+    if (r.look != null && serialWriter && running && sensors.source !== "brak" && Math.abs(r.look) > 0.2) { const deg = -r.look * brain.cfg.hfovDeg / 2; brain.turnBy(deg, performance.now(), sensors.yaw); log("game", { ev: "turn", deg: Math.round(deg) }); }
     if (r.look != null) { gameLook = r.look; later(3200, () => { gameLook = null; }); }
     if (r.fish) { const f = $("#faceFish"); f.classList.remove("eat"); void f.getBoundingClientRect(); f.classList.add("eat"); }
     if (r.ear) { const e = $(Math.random() < 0.5 ? "#face .ear.l" : "#face .ear.r"); e.classList.add("twitch"); later(400, () => e.classList.remove("twitch")); }
-    if (r.say) { $("#sayLine").textContent = "🤖 " + r.say; $("#faceMsg").textContent = r.say; clearTimeout(react.t); react.t = later(5000, () => { $("#faceMsg").textContent = ""; }); log("say", { text: r.say, play: true }); if (settings.voice) speak(r.say, { priority: true }); }
+    if (r.say) { $("#sayLine").textContent = "🤖 " + r.say; $("#faceMsg").textContent = r.say; clearTimeout(react.t); react.t = later(5000, () => { $("#faceMsg").textContent = ""; }); log("say", { text: r.say, play: true }); if (settings.voice) speak(r.say, { priority: true, ...(r.rate ? { rate: r.rate } : {}) }); }
     if (r.end) finishGame(r.win ? 5000 : 2500, !!r.win);
   }
   sleeping = pet.asleep;
 }
-async function startGame() {
-  if (game) return; if (arRunning || handMode) return say("W Babę Jagę gram bez AR. Naciśnij Stop i zacznij od nowa.");
+async function startGame(kind = "babajaga") {
+  if (game) return; if (arRunning || handMode) return say("Bawię się bez AR. Naciśnij Stop i zacznij od nowa.");
   brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); if (!faceOn) showFace(true);
   if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!faceOn || (!running && i > 5 && !$("#btnStart").disabled)) return; } await sleep(1200); }
   if (game || !running) return;
-  game = new BabaJaga({ now: performance.now() }); log("game", { ev: "start" }); $("#face").classList.add("playing"); react(game.take());
+  lastGame = kind; game = new (kind === "dancestop" ? DanceStop : BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); react(game.take());
 }
-function finishGame(ms, win = false) { log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
+function finishGame(ms, win = false) { stopMusic(); if (brain.state === "turnTo" || brain.state === "trick") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
 function endGame(text) { if (!game) return; finishGame(1500); if (text) react([{ mood: "happy", ms: 1500, say: text }]); }
 // własna mała klatka prosto z kamery, 10 razy na sekundę – nie czeka na wolniejszą detekcję, która daje tylko ramki ludzi
 const playCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
@@ -841,21 +852,25 @@ function gameFrame(now) {
 }
 setInterval(() => {   // tempo zabaw: gra 10 razy na sekundę, kotek raz na sekundę
   const now = performance.now(); playTimer++;
-  if (game) { const ph = game.phase; if (ph === "look") gameFrame(now); react(game.tick(now, { speaking: "speechSynthesis" in window && speechSynthesis.speaking })); if (game && game.phase !== ph && game.phase !== "caught") log("game", { ev: game.phase, round: game.round }); return; }
+  if (game) { const ph = game.phase; if (ph === "look") gameFrame(now); react(game.tick(now, { speaking: !!talking })); if (game && game.phase !== ph && game.phase !== "caught") log("game", { ev: game.phase, round: game.round }); return; }
+  if (faceOn && running && !pet.asleep && !talking && serialWriter && sensors.source !== "brak" && brain.state === "idle") {   // mordka: gdy człowiek wychodzi z kadru, obróć się za nim (w miejscu)
+    const q = now - camDetAt < 1200 ? lastDets.filter((d) => d.cls === CLS.person && d.h > 0.25).sort((a, b) => b.h - a.h)[0] || null : null, deg = gaze.step(now, q, brain.cfg.hfovDeg / 2);
+    if (deg) { brain.turnBy(deg, now, sensors.yaw); log("gaze", { deg: Math.round(deg), seen: !!q }); return; }
+  }
   if (playTimer % 10 || !faceOn || brain.state !== "idle") return;
   const live = running || arRunning;
   react(pet.tick(now, { person: live ? lastDets.some((d) => d.cls === CLS.person && d.h > 0.3) : null, tilt: sensors.tiltDeg, still: !lastMotors.l && !lastMotors.r }));
 }, 100);
 { // dotyk na mordce: krótkie dotknięcie, głaskanie (przesuwanie palca), a w grze – wygrana
   const F = $("#face"); let P = null; const btn = (e) => e.target.closest("button,#faceExit");
-  F.addEventListener("pointerdown", (e) => { if (btn(e)) return; if (game) { const t = performance.now(); if (game.touch(t)) react(game.take()); return; } P = { x: e.clientX, y: e.clientY, way: 0, t: performance.now(), busy: brain.state !== "idle" && brain.state !== "hidden" }; });
+  F.addEventListener("pointerdown", (e) => { if (btn(e)) return; if (game) { const t = performance.now(); if (game.touch(t)) react(game.take()); return; } P = { x: e.clientX, y: e.clientY, way: 0, t: performance.now(), busy: !/^(idle|hidden|turnTo)$/.test(brain.state) }; });
   F.addEventListener("pointermove", (e) => { if (!P || P.busy || game) return; P.way += Math.hypot(e.clientX - P.x, e.clientY - P.y); P.x = e.clientX; P.y = e.clientY; if (P.way > 90) react(pet.stroke(performance.now())); });
   const up = () => { if (!P) return; const q = P; P = null; if (q.busy || game || q.way > 40) return;
     const r = $("#faceHead").getBoundingClientRect(), u = (q.x - r.left) / r.width, v = (q.y - r.top) / r.height; react(pet.tap(v < 0.25 && v > -0.2 ? "ear" : v > 0.6 && v < 1.15 && Math.abs(u - 0.5) < 0.25 ? "nose" : "face", performance.now())); };
   F.addEventListener("pointerup", up); F.addEventListener("pointercancel", () => { P = null; }); F.addEventListener("contextmenu", (e) => e.preventDefault());
   let hold = 0; const X = $("#faceExit"), off = () => { clearTimeout(hold); X.classList.remove("on"); };   // wyjście dla dorosłych: dwa dotknięcia dzieci robiły bez przerwy
   X.addEventListener("pointerdown", () => { X.classList.add("on"); hold = later(1500, () => { off(); showFace(false); }); }); for (const n of ["pointerup", "pointerleave", "pointercancel"]) X.addEventListener(n, off);
-  $("#faceFeed").onclick = () => { if (!game) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceStop").onclick = () => endGame("Koniec zabawy.");
+  $("#faceFeed").onclick = () => { if (!game) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceDance").onclick = $("#btnDance").onclick = () => startGame("dancestop"); $("#faceStop").onclick = () => endGame("Koniec zabawy.");
 }
 // oczy patrzą na człowieka/kota, przy obrocie – w stronę obrotu; gdy coś widzi – większe oczy
 function faceUpdate(res) {
@@ -1231,7 +1246,9 @@ document.addEventListener("pointerdown", unlockAudio, { once: true });
 // dotknięcie ekranu gdziekolwiek poza przyciskami zatrzymuje robota (także na mordce i w AR) – działa zawsze, nawet gdy nie słyszy
 document.addEventListener("click", (e) => {
   if (brain.state === "idle" || brain.state === "hidden" || (e.target.closest && e.target.closest("button,a,input,select,textarea,label,summary"))) return;
-  log("tap-stop", { state: brain.state }); doCommand("stop");
+  log("tap-stop", { state: brain.state });
+  if (game || brain.state === "turnTo") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); return; }   // w grze dotyk zatrzymuje tylko obrót, nie zabawę
+  doCommand("stop");
 }, true);
 $("#btnVoice").onclick = toggleVoice; updateVoiceBtn();
 $("#btnFace").onclick = () => showFace(true);

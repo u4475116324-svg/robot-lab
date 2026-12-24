@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.9.0";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.9.1";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -32,8 +32,10 @@ export function normalize(text) {
 
 // Zwraca { intent, arg } albo null. Kolejność reguł ma znaczenie.
 export function parseCommand(text) {
-  const n = normalize(text);
+  // „kotek”, „kici kici”, „kot”, „robot” na początku to wołanie, a nie temat („kotek, cześć” to nie „goń kota”)
+  const n = normalize(text).replace(/^(?:(?:hej|ej) (?=ki|ko|ro))?(?:(?:kici|kicia|kiciu|kicius|kotek|kotku|koteczku|koteczek|kot|robot|robocie|robocik|robociku)(?: |$))+/, "");
   if (!n) return null;
+  if (/^(?:(?:zagrajmy|zabawmy sie|pobawmy sie|bawimy sie) w )?(?:taniec|tanca) stop$/.test(n)) return { intent: "dancestop" };
   if (/\b(stop|stopp|stopuj|stoj|stojj|stan|zatrzymaj|czekaj|poczekaj|przestan|koniec|dosc|starczy|wystarczy|halt|hamuj)\b/.test(n)) return { intent: "stop" };
   let m = n.match(/\b(?:to jest|tu jest|tutaj jest|zapamietaj(?: to)?(?: jako)?|nazwij to(?: jako)?)\s+(.+)$/);
   if (m) return { intent: "remember", arg: m[1].trim() };
@@ -42,7 +44,16 @@ export function parseCommand(text) {
   // ekran: mordka kota (przed „kot”, bo „tryb kota” to nie gonienie)
   if (/(mordk|minke|minka|buzk|wygas|zgas|wylacz ekran|tryb kota|spij ekran)/.test(n)) return { intent: "face" };
   if (/(pokaz ekran|wlacz ekran|obudz|zapal ekran)/.test(n)) return { intent: "screen" };
-  if (/(bab\w* jag|baba jag|babajag|zagraj)/.test(n)) return { intent: "babajaga" };
+  if (/(bab\w* jag|babajag)/.test(n)) return { intent: "babajaga" };
+  if (/(taniec stop|tanca stop|tanczymy|stop taniec|potanczymy)/.test(n)) return { intent: "dancestop" };
+  if (/(jakie|jakies|co|ktore|w co)\b.*\b(zabaw\w*|gry|gier|sie bawic|zagrac)/.test(n) && /(znasz|umiesz|potrafisz|masz)/.test(n)) return { intent: "games" };
+  if (/(zabaw|pobaw|bawimy|bawic|zagraj|zagramy|pogramy|chce(?:my)? grac|wylosuj)/.test(n)) return { intent: "play" };
+  if (/(co slychac|jak sie masz|jak sie czujesz|jak leci|co robisz|co tam)/.test(n)) return { intent: "howareyou" };
+  if (/\b(dziekuje|dzieki|dziekujemy)\b/.test(n)) return { intent: "thanks" };
+  if (/(\bpa\b|\bpapa\b|do widzenia|na razie|do zobaczenia)/.test(n)) return { intent: "bye" };
+  if (/(lubisz mnie|kochasz mnie|lubisz sie|jestes moim)/.test(n)) return { intent: "likeme" };
+  if (/(ile masz lat|kiedy sie urodziles)/.test(n)) return { intent: "age" };
+  if (/(ktora (?:jest )?godzina|ktora godzin)/.test(n)) return { intent: "clock" };
   if (/(nakarm|jedzenie|rybk|glodny|smacznego)/.test(n)) return { intent: "feed" };
   // zabawa i rozmowa (przed „kot”: „dobry kotek”, „zły kot” to nie gonienie)
   if (/(co umiesz|co potrafisz|jakie komendy|\bpomoc\b)/.test(n)) return { intent: "help" };
@@ -57,14 +68,14 @@ export function parseCommand(text) {
   if (/(nie wolno|zly robot|niegrzeczny|\bfuj\b)/.test(n)) return { intent: "scold" };
   if (/(zart|smiesznego|rozsmiesz)/.test(n)) return { intent: "joke" };
   if (/\b(spij|idz spac|dobranoc|spac)\b/.test(n)) return { intent: "sleep" };
-  if (/\b(czesc|hej|siema|dzien dobry|witaj|przywitaj)\b/.test(n)) return { intent: "greet" };
+  if (/\b(czesc|hej|siema|dzien dobry|dobry wieczor|czolem|witaj|przywitaj)\b/.test(n)) return { intent: "greet" };
   if (/\bkot/.test(n)) return { intent: "chase" };
   if (/(zwiedz|zwiedzaj|eksploruj|poznaj (?:mieszkanie|dom|pokoj)|obejrzyj (?:mieszkanie|dom)|zrob mape|zmapuj|mapuj|rozejrzyj sie po)/.test(n)) return { intent: "explore" };
   if (/(co widzisz|co tam jest|co jest przed|rozejrzyj|popatrz|opisz)/.test(n)) return { intent: "look" };
   if (/(gdzie jestes|gdzie teraz jestes)/.test(n)) return { intent: "where" };
   if (/(chowaj|schowaj|ukryj|uciekaj)/.test(n)) return { intent: "hide" };
   if (/(szukaj|znajdz)/.test(n)) return { intent: "find" };
-  if (/(chodz|do mnie|przyjdz|przyjedz|podjedz|tutaj|\btu\b)/.test(n)) return { intent: "come" };
+  if (/(chodz|za mna|podazaj|do mnie|przyjdz|przyjedz|podjedz|tutaj|\btu\b)/.test(n)) return { intent: "come" };
   if (/(obroc|odwroc|zawroc|dookola)/.test(n)) return { intent: /\bprawo\b/.test(n) ? "right90" : /\blewo\b/.test(n) ? "left90" : "turn" };
   if (/(do tylu|cofnij|wstecz|tyl\b)/.test(n)) return { intent: "back" };
   if (/\blewo\b/.test(n)) return { intent: "left" };
@@ -79,7 +90,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zagrajmy", "nakarm kotka"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
@@ -265,7 +276,7 @@ export const MOVES = {
   turnRightSlow:{ l: 0.22, r: -0.22, label: "POWOLI W PRAWO", cue: "powoli w prawo", arrow: "↻" },
   back:         { l: -0.4, r: -0.4, label: "DO TYŁU",       cue: "do tyłu",       arrow: "↓" },
 };
-export const STATE_NAMES = {
+export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się",
   idle: "czekam", come: "jadę do ciebie", find: "szukam cię", chase: "gonię kota",
   hide: "chowam się", hidden: "schowany", trick: "sztuczka", manual: "ruch ręczny", goto: "jadę do miejsca", explore: "zwiedzam",
 };
@@ -274,6 +285,7 @@ export const STATE_NAMES = {
 
 // sztuczki: krótkie ruchy w miejscu (ruch, ms); „forward” tylko gdy z przodu wolno
 export const TRICKS = {
+  sway:   Array.from({ length: 40 }, (_, i) => [i % 2 ? "turnLeftSlow" : "turnRightSlow", i ? 420 : 210]),   // kołysanie w miejscu, bez jazdy
   dance:  [["turnLeft", 350], ["turnRight", 350], ["turnLeft", 350], ["turnRight", 350], ["back", 300], ["forward", 300], ["turnLeft", 1200], ["stop", 200]],
   spin:   [["turnLeft", 2600], ["stop", 200]],
   spinRight: [["turnRight", 2600], ["stop", 200]],
@@ -306,6 +318,7 @@ export class Brain {
   setMap(map) { this.map = map; }
 
   reset(state, now, yaw) {
+    if (state !== "come") this.follow = null; this.followN = 0;
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
     this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
@@ -320,7 +333,7 @@ export class Brain {
     const go = (state, sub, say) => { this.reset(state, now, yaw); this.sub = sub; return say; };
     switch (intent) {
       case "stop": return go("idle", null, "Stoję.");
-      case "come": return go("come", null, "Już jadę!");
+      case "come": this.follow = now; return go("come", null, "Już jadę!");   // follow: po dojechaniu idzie dalej za człowiekiem, aż usłyszy „stop”
       case "find": return go("find", null, "Szukam cię!");
       case "chase": return go("chase", null, "Gonię kota!");
       case "hide": return go("hide", "turnAway", "Chowam się!");
@@ -338,6 +351,8 @@ export class Brain {
     }
   }
 
+  // obróć się w miejscu o deg stopni (+ = w lewo); tylko z Pico, bez jazdy
+  turnBy(deg, now, yaw = 0) { this.reset("turnTo", now, yaw); this.turnB = yaw + deg; }
   startTrick(name, now, yaw = 0) { this.reset("trick", now, yaw); this.seq = (TRICKS[name] || TRICKS.wiggle).map((x) => x.slice()); this.seqI = 0; this.seqT = now; }
 
   // Jazda do miejsca z mapy. opts: { arriveSay, finalState }
@@ -362,6 +377,9 @@ export class Brain {
       if (this.turn && !this.motor && (move === "forwardLeft" || move === "forwardRight")) { const w = move === "forwardRight" ? 0.1 : -0.1; this.motor = { l: 0.42 + w, r: 0.42 - w }; }   // z tabeli ruchów taki „lekki skręt” kręcił robotem o 70–100° na sekundę
       this.lastOut = { move, motors: this.motor };
       if (!say && this.navSay) { say = this.navSay; } this.navSay = null;
+      if (done && this.state === "come" && this.follow != null && say === "Jestem!") {   // dojechał: czeka przy człowieku i rusza, gdy ten odejdzie
+        if (this.followN++) say = null; this.state = "follow"; this.sub = "wait"; this.awayT = this.lostT = 0; done = false;
+      }
       if (done) { const fs = this.final && this.final.state; this.state = fs || (this.state === "hide" ? "hidden" : "idle"); this.sub = null; this.final = null; }
       return { move, say, pulse: this.pulse, hold: this.hold, state: this.state, sub: this.sub, need, goal: this.goal, path: this.path, detail: this.detail || null, motors: this.motor || null };
     };
@@ -417,9 +435,22 @@ export class Brain {
         }
         return out("stop");
       }
+      case "follow": {   // stoi przy człowieku, patrzy na niego; odejdzie dalej albo zniknie = jedzie za nim
+        this.detail = "idę za Tobą"; const go = () => { const { target, hits, follow, followN, lastSide, stalls } = this; this.reset("come", now, yaw); Object.assign(this, { target, hits, follow, followN, lastSide, stalls }); return out("stop"); };
+        if (now - this.follow > 900000) { this.state = "idle"; this.sub = null; return out("stop", "Odpocznę chwilę. Zawołaj mnie."); }
+        if (!visible) { if (!this.lostT) this.lostT = now; return now - this.lostT > 2000 ? go() : out("stop"); }
+        this.lostT = 0; const far = visible.bot != null && visible.bot < 0.955 ? personDist(visible, cfg) > cfg.personNearDist + 0.4 : visible.h < 0.5;   // zapas: nie rusza na każde drgnięcie
+        if (!far) this.awayT = 0; else { if (!this.awayT) this.awayT = now; if (now - this.awayT > 500) return go(); }
+        const e = visible.bearing != null ? -wrapDeg(visible.bearing - yawLead) : visible.cx * (cfg.hfovDeg || 51) / 2; if (Math.abs(e) > 18) this.facing = true; else if (Math.abs(e) < 7) this.facing = false;
+        if (this.facing) { const mv = visible.bearing != null ? this.turnToB(visible.bearing, 7) : e > 0 ? "turnRightSlow" : "turnLeftSlow"; if (mv) return out(mv); this.facing = false; }
+        return out("stop");
+      }
+      case "turnTo": {   // obrót w miejscu w stronę this.turnB (zabawy)
+        const mv = now - this.t0 < 2600 ? this.turnToB(this.turnB, 8) : null; if (mv) return out(mv); this.state = "idle"; return out("stop");
+      }
       case "come": case "find": case "chase": {
         if (!this.map || loc) this.navTick(ctx);
-        const limit = tour ? (this.state === "chase" ? 180000 : 360000) : 300000;
+        const limit = this.state === "come" && this.followN ? 60000 : tour ? (this.state === "chase" ? 180000 : 360000) : 300000;
         if (now - this.t0 > limit) return out("stop", this.state === "chase" ? "Kot uciekł." : "Nie mogę cię znaleźć.", true);
         const near = this.state === "chase" ? cfg.catNear : cfg.personNear;
         const nearDist = this.state === "chase" ? cfg.catNearDist : cfg.personNearDist;

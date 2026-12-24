@@ -47,6 +47,22 @@ export class Pet {
   }
 }
 
+/* ---------- kotek obraca się za człowiekiem, który wychodzi z kadru ---------- */
+// Zwraca kąt obrotu w stopniach (+ = w lewo) albo 0. p: { cx } największego człowieka albo null; half: połowa pola widzenia.
+export class Gaze {
+  constructor() { this.edgeT = 0; this.last = null; this.turnT = -1e9; }
+  step(now, p, half = 25) {
+    if (now - this.turnT < 1800) { this.edgeT = 0; if (p) this.last = null; return 0; }   // po obrocie poczekaj na nowe klatki
+    if (p) {
+      this.last = { cx: p.cx, t: now }; if (Math.abs(p.cx) < 0.55) { this.edgeT = 0; return 0; }
+      if (!this.edgeT) this.edgeT = now; if (now - this.edgeT < 400) return 0; return this.go(now, -p.cx * half);
+    }
+    const L = this.last; if (!L || Math.abs(L.cx) < 0.45 || now - L.t < 500) return 0; this.last = null;   // zniknął przy krawędzi: obróć się raz w tę stronę
+    return now - L.t > 4000 ? 0 : this.go(now, -Math.sign(L.cx) * (half + 15));
+  }
+  go(now, deg) { this.turnT = now; this.edgeT = 0; return deg; }
+}
+
 /* ---------- kto się poruszył: porównanie dwóch małych klatek (jasność 0–255), kamera nieruchoma ---------- */
 // boxes: ramki ludzi { x1, y1, x2, y2 } w ułamkach kadru; liczy się tylko ruch w nich (kot, zasłona i telewizor nie przeszkadzają).
 // Zwraca { n: ile pikseli się zmieniło, cx: gdzie (-1…1) }.
@@ -64,21 +80,22 @@ export function motion(a, b, w, h, boxes = null) {
 }
 
 /* ---------- Baba Jaga patrzy ---------- */
-// intro -> count (oczy zamknięte, dzieci się skradają) -> look (nikt nie może się ruszyć) -> caught albo znów count; dotknięcie mordki = wygrana
+// intro -> count (oczy zamknięte, cisza o losowej długości) -> rhyme (wyliczanka w losowym tempie; ostatnie słowo = oczy otwarte) -> look (nikt nie może się ruszyć) -> caught albo znów count; dotknięcie mordki = wygrana
 export class BabaJaga {
-  constructor({ rnd = Math.random, now = 0 } = {}) { this.rnd = rnd; this.t0 = now; this.round = 0; this.empty = 0; this.over = false; this.F = []; this.hits = 0; this.set("intro", now, 6000); this.out = [{ mood: "happy", ms: 5500, sound: "chirp", say: "Baba Jaga! Stańcie daleko. Gdy mam zamknięte oczy, skradajcie się. Gdy patrzę, ani drgnij! Kto pierwszy dotknie mojego nosa, wygrywa." }]; }
+  constructor({ rnd = Math.random, now = 0, voice = false } = {}) { this.voice = voice; this.rnd = rnd; this.t0 = now; this.round = 0; this.empty = 0; this.over = false; this.F = []; this.hits = 0; this.set("intro", now, 6000); this.out = [{ mood: "happy", ms: 5500, sound: "chirp", say: "Baba Jaga! Stańcie daleko. Gdy mam zamknięte oczy, skradajcie się. Gdy patrzę, ani drgnij! Kto pierwszy dotknie mojego nosa, wygrywa." }]; }
   set(phase, now, ms) { this.phase = phase; this.at = now; this.until = now + ms; this.F = []; this.hits = 0; this.sawPerson = false; }
   take() { const o = this.out; this.out = []; return o; }
   // speaking: robot jeszcze mówi – nie zaczynaj następnej fazy w pół zdania (najwyżej 9 s dłużej)
   tick(now, { speaking = false } = {}) {
-    if (this.over || now < this.until || (speaking && now < this.until + 9000)) return this.take();
+    if (this.over || now < this.until || (speaking && now < this.until + 6000)) return this.take();
     if (this.phase === "look") {
       if (this.sawPerson) this.empty = 0; else if (++this.empty >= 4) { this.over = true; this.out.push({ mood: "sad", ms: 2500, sound: "meow", say: "Nikogo nie widzę. Kończę zabawę.", end: true }); return this.take(); }
       if (this.sawPerson && this.rnd() < 0.5) this.out.push({ say: pick(["Hm, nikt się nie rusza…", "Same posągi!", "Dobrze stoicie!"], this.rnd) });
     }
     if (now - this.t0 > 600000) { this.over = true; this.out.push({ mood: "sleep", ms: 3000, say: "Uff, zmęczyłem się. Koniec zabawy.", end: true }); return this.take(); }
-    if (this.phase === "count") { this.set("look", now, 3200 + this.rnd() * 2500); this.out.push({ mood: "surprised", ms: 0, sound: "ding", say: null }); }
-    else { this.round++; this.set("count", now, 2600 + this.rnd() * 3200); this.out.push({ mood: "closed", ms: 0, say: "Raz, dwa, trzy, Baba Jaga patrzy!" }); }
+    if (this.phase === "rhyme") { this.set("look", now, 2500 + this.rnd() * 4500); this.out.push({ mood: "surprised", ms: 0, sound: "ding" }); }
+    else if (this.phase === "count") { const rate = 0.75 + this.rnd() * 0.8; this.set("rhyme", now, this.voice ? 700 : 2600 / rate); this.out.push({ say: "Raz, dwa, trzy, Baba Jaga patrzy!", rate }); }   // bez głosu: czas na przeczytanie
+    else { this.round++; this.set("count", now, 300 + this.rnd() * 3700); this.out.push({ mood: "closed", ms: 0 }); }
     return this.take();
   }
   // klatka z kamery; boxes: ludzie w ułamkach kadru
@@ -89,15 +106,53 @@ export class BabaJaga {
     const o = this.F[0]; if (t - o.t < 350 || t - o.t > 900 || !boxes.length) return;
     const m = motion(o.g, g, w, h, boxes), area = boxes.reduce((s, q) => s + (q.x2 - q.x1) * (q.y2 - q.y1), 0) * w * h, need = Math.max(12, 0.05 * Math.min(area, w * h));
     this.last = { n: m.n, need: Math.round(need), cx: +m.cx.toFixed(2) }; if (m.n < need) { this.hits = 0; return; } if (++this.hits < 2) return;   // dwa razy z rzędu: oddech i drgnięcie powieki się nie liczą
-    this.set("caught", t, 3500); this.out.push({ mood: "angry", ms: 3200, sound: "growl", look: m.cx, say: pick(["Widzę cię! Ruszasz się! Wracaj na start.", "Mam cię! Wracaj na start.", "Ktoś się rusza! Na start!"], this.rnd) });
+    this.set("caught", t, 3500); this.out.push({ mood: "angry", ms: 3200, sound: "growl", look: m.cx, say: this.caughtSay() });
   }
+  caughtSay() { return pick(["Widzę cię! Ruszasz się! Wracaj na start.", "Mam cię! Wracaj na start.", "Ktoś się rusza! Na start!"], this.rnd); }
   touch(now) {
     if (this.over || this.phase === "intro" || this.phase === "caught" || this.round < 1 || now - this.t0 < 7000) return false;
     this.over = true; this.out.push({ mood: "love", ms: 5000, sound: "fanfare", say: "Brawo! Wygrywasz! Miau!", win: true, end: true }); return true;
   }
 }
 
+/* ---------- Taniec-stop ---------- */
+// music (gra muzyka, wszyscy tańczą) -> look (cisza, nikt nie drgnie) -> caught albo znów music; po kilku rundach koniec z brawami
+export class DanceStop extends BabaJaga {
+  constructor(o = {}) { super(o); this.rounds = 6; this.out = [{ mood: "happy", ms: 5000, sound: "chirp", say: "Taniec stop! Gdy gra muzyka, tańczcie. Gdy cichnie, zastygnijcie jak posągi!" }]; }
+  tick(now, { speaking = false } = {}) {
+    if (this.over || now < this.until || (speaking && now < this.until + 6000)) return this.take();
+    if (this.phase === "music") { this.set("look", now, 2500 + this.rnd() * 3000); this.out.push({ music: false, mood: "surprised", ms: 0, say: "Stop!" }); return this.take(); }
+    if (this.phase === "look") { if (this.sawPerson) this.empty = 0; else if (++this.empty >= 3) { this.over = true; this.out.push({ mood: "sad", ms: 2500, sound: "meow", say: "Nikogo nie widzę. Kończę zabawę.", end: true }); return this.take(); } }
+    if (this.round >= this.rounds) { this.over = true; this.out.push({ mood: "love", ms: 5000, sound: "fanfare", say: "Świetnie tańczycie! Brawo!", win: true, end: true }); return this.take(); }
+    this.round++; this.set("music", now, 4000 + this.rnd() * 7000); this.out.push({ music: true, mood: "dance", ms: 0 }); return this.take();
+  }
+  caughtSay() { return pick(["Ktoś się rusza! Widzę!", "Mam cię! Posągi się nie ruszają.", "Oho, ten posąg się rusza!"], this.rnd); }
+  touch() { return false; }
+}
+
+/* ---------- rozmówki ---------- */
+export const GAMES = ["babajaga", "dancestop"];
+// losuje zabawę, ale nie dwa razy z rzędu tę samą
+export function drawGame(last, rnd = Math.random) { return pick(GAMES.filter((g) => g !== last), rnd); }
+export function smallTalk(intent, { pet = null, now = new Date(), rnd = Math.random, name = "Robik" } = {}) {
+  const h = now.getHours(), m = now.getMinutes();
+  switch (intent) {
+    case "greet": return pick([h < 18 && h > 4 ? "Dzień dobry!" : "Dobry wieczór!", "Cześć! Pobawimy się?", `Cześć, tu ${name}!`, "Hej, miło cię widzieć!"], rnd);
+    case "games": return "Znam Babę Jagę i taniec stop. Umiem też bawić się w chowanego. Powiedz: zabawmy się, a coś wylosuję.";
+    case "howareyou": return pet && pet.hunger > 0.6 ? "Trochę głodny jestem. Masz rybkę?" : pick(["Świetnie! Chcesz się pobawić?", "Dobrze, a u ciebie?", "Czekam, aż ktoś się ze mną pobawi."], rnd);
+    case "thanks": return pick(["Proszę bardzo!", "Nie ma za co!"], rnd);
+    case "bye": return pick(["Pa, pa! Wracaj szybko.", "Do zobaczenia!"], rnd);
+    case "likeme": return pick(["Lubię się z tobą bawić!", "Pewnie, że tak!"], rnd);
+    case "age": return "Jestem całkiem nowy, dopiero się wszystkiego uczę.";
+    case "clock": return `Jest ${h}:${String(m).padStart(2, "0")}.`;
+  }
+  return null;
+}
+
 /* ---------- co mówić na głos ---------- */
 // Opis ruchów i spraw technicznych: na ekranie zawsze, na głos tylko z opcją „opisuj wszystko”. Reszta to rozmowa i zabawa.
 const TECH = /^(Jadę prosto|Cofam|W lewo|W prawo|Obracam się|Przeszkoda|Hmm, tu mnie widać|Hmm… popatrzę|Hmm, popatrzę|Utknąłem\. Zastanowię|Chowam się (za|pod)|Uciekam|Obejrzałem|Zaczynam|Spróbuję|Nie wiem którędy|Mapuj|Mowa |Mój mądry tryb|Cofnąłem mapę|Wyczyściłem|Zapisałem mapę|Nie mam starszej|Nie udało się)|ARCore|segmentacj|głębi|przeglądar/i, ASK = /^Uwaga|Obróć mnie/;   // ASK: prośby i ostrzeżenia zawsze na głos
 export const isTech = (text) => !ASK.test(String(text)) && TECH.test(String(text));
+// Na głos bez odgłosów i emocji: „Mrrrr”, „Mniam”, „Hi, hi”, „Miau” są tylko napisem – od tego są prawdziwe dźwięki. Pusty wynik = nic nie mów.
+const NOISE = /(?<!\p{L})(m+r+|mr+|mrau|miau|mniam|hi+|ha+|bip|gr+|łu{2,}|wi{3,}|uff|o(?=[,!])|ojej|hm+|jej|ej)(?!\p{L})[\s,.!?…]*/giu;
+export function forVoice(text) { const t = String(text).replace(NOISE, "").trim(); if (!/\p{L}/u.test(t)) return ""; return t[0].toUpperCase() + t.slice(1); }
