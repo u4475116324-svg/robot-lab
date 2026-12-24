@@ -1,20 +1,20 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.5";
-import { GridMap } from "./map.js?v=0.8.5";
-import { TurnModel } from "./turn.js?v=0.8.5";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.8.5";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.5";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.5";
-import { StallGuard } from "./stall.js?v=0.8.5";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.5";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.6";
+import { GridMap } from "./map.js?v=0.8.6";
+import { TurnModel } from "./turn.js?v=0.8.6";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.8.6";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.6";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.6";
+import { StallGuard } from "./stall.js?v=0.8.6";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.6";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.5";
+const VERSION = "0.8.6";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -36,7 +36,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: true, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 20, stallGuard: true, goUnder: false, logDepth: false,
+  arDepthModel: true, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 17, camFwdCm: 6, stallGuard: true, goUnder: false, logDepth: false,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -48,13 +48,15 @@ if (!settings.mig068) { settings.voice = false; settings.cues = false; settings.
 if (!settings.mig081) { if (settings.robotHeightCm === 25) settings.robotHeightCm = 20; if (settings.camHeightCm === 15) settings.camHeightCm = 19; settings.mig081 = true; saveSettings(); }
 // 0.8.3: nowy uchwyt (5°) – z modelu 3D kamera wychodzi ok. 25 cm nad podłogą, a czubek telefonu ok. 27; od wysokości kamery zależą wszystkie odległości
 if (!settings.mig083h) { if (settings.camHeightCm === 19) settings.camHeightCm = 25; if (settings.robotHeightCm === 20) settings.robotHeightCm = 27; settings.mig083h = true; saveSettings(); }
+// 0.8.6: szerokość z kołami z modelu 3D to ok. 16 cm (20 było moim zgadywaniem i zamykało wąskie przejścia)
+if (!settings.mig086) { if (settings.robotWidthCm === 20) settings.robotWidthCm = 17; settings.mig086 = true; saveSettings(); }
 const FIELDS = [
   ["camHeightCm", "number"], ["tiltAuto", "checkbox"], ["tiltDeg", "number"], ["vfovDeg", "number"],
   ["stopDist", "number"], ["conf", "number"], ["personNear", "number"], ["catNear", "number"], ["confirmHits", "number"],
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["camFwdCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -90,7 +92,7 @@ function brainConfig() {
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
-    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, under: !!settings.goUnder,
+    robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, camFwd: (settings.camFwdCm || 0) / 100, under: !!settings.goUnder,
     obstacleMaxH: settings.robotHeightCm / 100 + 0.03,   // co wisi wyżej (blat, siedzisko krzesła), pod tym robot przejedzie
     // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
     hfovDeg: (2 * Math.atan(Math.tan(((settings.vfovDeg || 65) * Math.PI) / 360) * 0.75) * 180) / Math.PI,
@@ -114,6 +116,9 @@ function feedFrom(type, e) {
     case "command": return feed(`komenda: ${e.intent}${e.arg ? " " + e.arg : ""}`);
     case "stall": return feed(`silniki pracują, a robot ${e.kind === "turn" ? "się nie obraca" : "nie jedzie"} – cofam (${e.n}. raz)`, true);
     case "hide": switch (e.ev) {
+      case "explore": return e.goal ? feed(`przystanek ${e.stops}: jadę obejrzeć miejsce ${m1(e.len)} m stąd`) : feed("nie widzę już nieznanych miejsc");
+      case "explore-end": return feed(`zwiedzanie: ${e.area} m² podłogi, ${e.stops} przystanków, ${Math.round(e.sec / 60)} min`);
+      case "hide-retreat": return feed("za ciasno, wycofuję się swoim śladem", true);
       case "hide-start": return feed("rozglądam się za kryjówką");
       case "hide-floor": return feed(`rozejrzałem się: ${e.sure} dobrych pomiarów, ${e.guess} niepewnych`, e.sure < 5);
       case "hide-plan": return feed("kryjówka: " + spotTxt(e), !e.spot); case "hide-replan": return feed("lepsza kryjówka: " + spotTxt(e));
@@ -825,7 +830,8 @@ function onArFrameInner(f) {
   const onLeash = !!serialWriter && !handMode, dtL = Math.min(0.5, (now - (leashAt || now)) / 1000); leashAt = now;
   const ge = onLeash ? null : guard.update(raw, now, f.lost);
   if (onLeash && prevFixed) {   // robot na silnikach: kierunek z ARCore, droga z komend silników
-    const fl = leash.flips, was = leash.carried; fix.anchor(raw, leash.next(prevFixed, fix.pose(raw), now, dtL, f.viewSnapshot ? viewAttitude(f.viewSnapshot()) : null, brain.speedK || 1));
+    const fl = leash.flips, was = leash.carried; leash.camF = brain.cfg.camFwd || 0; { const pf = brain.takePoseFix(); if (pf) prevFixed = { ...prevFixed, x: prevFixed.x + pf.x, z: prevFixed.z + pf.z }; }   // poprawka z dopasowania do mapy
+    fix.anchor(raw, leash.next(prevFixed, fix.pose(raw), now, dtL, f.viewSnapshot ? viewAttitude(f.viewSnapshot()) : null, brain.speedK || 1));
     if (leash.flips > fl) log("pose-flip", { n: leash.flips });
     if (leash.carried !== was) log("carried", { on: leash.carried });
     if (now - leashLogAt > 5000) { leashLogAt = now; log("odo", { arcoreOff: +leash.cut.toFixed(1), way: +leash.way.toFixed(2), k: +(brain.speedK || 1).toFixed(2) }); leash.cut = leash.way = 0; }
@@ -978,9 +984,10 @@ function onArFrameInner(f) {
   if (glitch) { showMove("stop", brain.state, "zgubiony"); sendMotors("stop"); }
   else if (!handMode) decide(now);   // decyzja w każdej klatce ARCore (pozycja zmienia się płynnie, ruch też)
   if (now - lastMapDraw > 300) { lastMapDraw = now; const mc = $("#map"); if (brain.hz && /hide|hidden/.test(brain.state)) brain.hz.map.draw(mc.getContext("2d"), mc.width, mc.height, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot });   // przy chowaniu: mapa kryjówek
-    else map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { path: lastRes && lastRes.path }); }
+    else { const hz = brain.state === "explore" && brain.hz, dx = hz ? f.pose.x - hz.odo.x : 0, dz = hz ? f.pose.z - hz.odo.z : 0; map.draw(mc.getContext("2d"), mc.width, mc.height, f.pose, { span: map.explored ? 10 : 6, path: hz ? (hz.spot && hz.spot.path || []).map((q) => ({ x: q.x + dx, z: q.z + dz })) : lastRes && lastRes.path }); } }
   if (now - lastTmpDecay > 1000) { lastTmpDecay = now; map.decayTmp(0.95); }
-  if (map.session && now - lastOccDecay > 3000) { lastOccDecay = now; map.decayObstacles(0.97); }
+  if (brain.state === "explore") map.explored = true;
+  if (map.session && !map.explored && now - lastOccDecay > 3000) { lastOccDecay = now; map.decayObstacles(0.97); }
   if (now - lastSave > 10000) { lastSave = now; saveMap(); }
 }
 // Punkty 3D -> mapa: podłoga i wszystko między kamerą a tym, co widać, jest wolne; bliskie przeszkody – zajęte.
@@ -1088,7 +1095,7 @@ function drawLoop() {
 }
 function drawRadar(c, W, H) {
   // chowanie: zamiast radaru mapa okolicy z góry (biały = przeszkoda, niebieski = da się wjechać pod spód, czerwony = szukający, żółty = kryjówka)
-  if (brain.hz && /hide|hidden|find|come|chase/.test(brain.state)) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot }); return; }
+  if (brain.hz && /hide|hidden|find|come|chase|explore/.test(brain.state) || (brain.hz && brain.state === "idle" && brain.hz.map.n > 250)) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot, span: brain.hz.map.n > 250 ? 9 : 5 }); return; }
   c.clearRect(0, 0, W, H);
   const maxR = 3, ox = W / 2, oy = H - 12, s = (H - 24) / maxR;
   c.strokeStyle = "#1f242b"; c.fillStyle = "#8a93a0"; c.font = "12px system-ui"; c.lineWidth = 1;
@@ -1132,6 +1139,14 @@ $("#btnRestoreMap").onclick = () => {
   localStorage.setItem(MAP_KEY, JSON.stringify(b.map)); map = GridMap.fromJSON(b.map); log("map-restore", { at: b.at, why: b.why });
   const mc = $("#map"); map.draw(mc.getContext("2d"), mc.width, mc.height, { x: 0, z: 0, heading: 0 }, {});
   say("Przywróciłem mapę sprzed zgubienia.");
+};
+// mapa ze zwiedzania -> główna mapa mieszkania (poprzednia zostaje jako zapasowa, „Przywróć mapę”)
+$("#btnSaveMap").onclick = () => {
+  if (!map || !arRunning) return say("Najpierw włącz tryb ARCore i powiedz: zwiedzaj.");
+  let old = null; try { old = JSON.parse(localStorage.getItem(MAP_KEY) || "null"); } catch {}
+  if (old && !confirm("Zapisać tę mapę jako mapę mieszkania? Poprzednia zostanie jako zapasowa.")) return;
+  try { if (old) localStorage.setItem(MAP_BACKUP_KEY, JSON.stringify({ at: new Date().toISOString(), why: "zapis", map: old })); const o = map.toJSON(); o.hand = true; delete o.session; localStorage.setItem(MAP_KEY, JSON.stringify(o)); log("map-save", { places: Object.keys(map.places) }); say("Zapisałem mapę. Następnym razem postaw mnie na starcie, przodem tak samo, i włącz „Start z mapą”."); }
+  catch (e) { log("map-error", { err: e.message }); say("Nie udało się zapisać mapy."); }
 };
 $("#btnUndoMap").onclick = () => {
   const snap = snaps.find((q) => q.t < performance.now() - 9000) || snaps[snaps.length - 1];

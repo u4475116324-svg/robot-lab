@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.8.5";
+import { MinHeap } from "./map.js?v=0.8.6";
 
 const DEG = Math.PI / 180;
 
@@ -17,6 +17,7 @@ export class HideMap {
     this.over = new Uint8Array(N);      // coś nad głową robota (blat, siedzisko krzesła), pod spodem da się przejechać
     this.maybe = new Uint8Array(N);     // chyba coś tu wisi (blat widziany z daleka, bez nóg): przejazd tylko w ostateczności, ale to nie zasłona
     this.solid = new Uint8Array(N);     // tuż za widzianą powierzchnią: pewnie środek mebla / ściany, dopóki nie zobaczę inaczej
+    this.near = new Uint8Array(N).fill(250);   // z jak bliska (w 2 cm) widziano tu przeszkodę: daleki pomiar bywa błędny o pół metra
     this.exposed = new Uint8Array(N);   // tu już sprawdzałem – widać mnie
     this.labels = [];                   // nazwy mebli z detekcji: { x, z, pl }
     this.frames = 0;
@@ -37,7 +38,7 @@ export class HideMap {
       if (h < this.pass) low[b].push(d);
       const wx = rx + fx * F + sx * X, wz = rz + fz * F + sz * X, c = this.cell(wx, wz); if (c < 0) continue;
       if (seeker && Math.hypot(wx - seeker.x, wz - seeker.z) < 0.45) continue;
-      let a = acc.get(c); if (!a) acc.set(c, (a = { low: 0, over: 0, hi: 0, lo: 9 }));
+      let a = acc.get(c); if (!a) acc.set(c, (a = { low: 0, over: 0, hi: 0, lo: 9, d }));
       if (h < this.pass) a.low++; else a.over++;
       if (h > a.hi) a.hi = h; if (h < a.lo) a.lo = h;
     }
@@ -50,14 +51,14 @@ export class HideMap {
       const end = Math.min(hit - 0.1, Math.max(floor[b], Number.isFinite(hit) ? hit - 0.1 : 0)), a = ((b + 0.5) / B * 2 - 1) * half;
       const dx = fx * Math.cos(a) + sx * Math.sin(a), dz = fz * Math.cos(a) + sz * Math.sin(a);
       for (let s = 0.1; s < end; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c < 0 || free.has(c)) continue; free.add(c); const a = acc.get(c); if (a && a.low >= 2) continue;   // cienka noga: promień tuż obok niej nie może jej wymazać
-        if (this.occ[c] > -60) this.occ[c] -= 8;
-        if (this.occ[c] < -20 && this.seen[c] && this.lo[c] < this.pass) { this.seen[c] = 0; this.hi[c] = 0; this.lo[c] = 9; this.over[c] = 0; } }   // widać tu podłogę, więc nic tu nie stoi (ściana zmierzona wcześniej z daleka, za blisko)
+        if (this.occ[c] > -60) this.occ[c] -= s < 1.1 ? 12 : 8;   // z bliska pomiar jest pewniejszy: szybciej czyści rozmazane krawędzie
+        if (this.occ[c] < -20 && this.seen[c] && this.lo[c] < this.pass) { this.seen[c] = 0; this.hi[c] = 0; this.lo[c] = 9; this.over[c] = 0; this.near[c] = 250; } }   // widać tu podłogę, więc nic tu nie stoi (ściana zmierzona wcześniej z daleka, za blisko)
       if (Number.isFinite(hit)) for (let s = hit + 0.05; s < hit + 0.45; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c >= 0) this.solid[c] = 1; }
     }
     for (const [c, a] of acc) {
-      if (a.low >= 2) this.occ[c] = Math.min(100, Math.max(this.occ[c], -20) + 30);
+      if (a.low >= 2) this.occ[c] = Math.min(80, Math.max(this.occ[c], -20) + 30);
       if (a.over >= 2 && this.over[c] < 200) this.over[c] += 10;
-      if (a.low + a.over >= 2) { if (this.seen[c] < 200) this.seen[c]++; this.hi[c] = Math.max(this.hi[c] * 0.97, a.hi); this.lo[c] = Math.min(this.lo[c], a.lo); }
+      if (a.low + a.over >= 2) { const q = Math.round(a.d * 50); if (q < this.near[c]) this.near[c] = q; if (this.seen[c] < 200) this.seen[c]++; this.hi[c] = Math.max(this.hi[c] * 0.97, a.hi); this.lo[c] = Math.min(this.lo[c], a.lo); }
     }
     this.markFree(rx, rz, 0.12); this.frames++;
   }
@@ -66,11 +67,11 @@ export class HideMap {
   align(pts, rx, rz, yaw, { max = 0.3 } = {}) {
     const y = yaw * DEG, fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), cells = new Map();
     for (let k = 0; k < pts.length; k += 3) {   // rzut z góry: jeden punkt na komórkę 5 cm, tylko rzeczy ponad podłogą
-      const X = pts[k], F = pts[k + 1], h = pts[k + 2], d = Math.hypot(X, F); if (d < 0.3 || d > 1.9 || h < 0.08 || h > 1.6) continue;   // dalej pomiar z kamery przy podłodze jest za mało dokładny
+      const X = pts[k], F = pts[k + 1], h = pts[k + 2], d = Math.hypot(X, F); if (d < 0.25 || d > 1.45 || h < 0.08 || h > 1.6) continue;   // dalej pomiar z kamery przy podłodze jest za mało dokładny
       const wx = rx + fx * F + sx * X, wz = rz + fz * F + sz * X, id = Math.round(wx * 20) * 4096 + Math.round(wz * 20), c = cells.get(id); if (c) c[2]++; else cells.set(id, [wx, wz, 1]);
     }
     const P = [...cells.values()].filter((c) => c[2] >= 2); if (P.length < 25) return null;
-    const n = this.n, val = (x, z) => { const c = this.cell(x, z); if (c < 0) return 0; if (this.seen[c] >= 3) return 1; return this.seen[c + 1] >= 3 || this.seen[c - 1] >= 3 || this.seen[c + n] >= 3 || this.seen[c - n] >= 3 ? 0.4 : this.occ[c] < -20 ? -0.4 : 0; };
+    const n = this.n, val = (x, z) => { const c = this.cell(x, z); if (c < 0) return 0; if (this.near[c] > 80) return this.near[c] === 250 && this.occ[c] < -20 ? -0.4 : 0; if (this.seen[c] >= 3) return 1; return this.seen[c + 1] >= 3 || this.seen[c - 1] >= 3 || this.seen[c + n] >= 3 || this.seen[c - n] >= 3 ? 0.4 : this.occ[c] < -20 ? -0.4 : 0; };
     const sc = []; for (let s = -max; s <= max + 1e-6; s += 0.05) { let q = 0; for (const [x, z] of P) q += val(x + fx * s, z + fz * s); sc.push([s, q / P.length]); }
     const zero = sc.find((a) => Math.abs(a[0]) < 1e-6)[1], b = sc.reduce((p, q) => (q[1] - Math.abs(q[0]) * 0.1 > p[1] - Math.abs(p[0]) * 0.1 ? q : p));
     const far = Math.max(...sc.filter((a) => Math.abs(a[0] - b[0]) > 0.12).map((a) => a[1]));
@@ -106,7 +107,7 @@ export class HideMap {
 
   // najkrótsze drogi z R do wszystkiego w oknie 7,5 × 7,5 m; radius: pół szerokości robota + zapas; S: szukający (omijać) albo null;
   // under = false: krzesła i stoły omija w całości (nóg kamera prawie nie widzi, blat i siedzisko – tak)
-  reach(R, S, { radius = 0.12, under: goUnder = true } = {}) {
+  reach(R, S, { radius = 0.12, under: goUnder = true, trust = 0 } = {}) {   // trust (m): przeszkody widziane tylko z dalej niż tyle to „może” – wolno podjechać i sprawdzić
     const n = this.n, r = this.res, W = Math.min(n, 150), ci = (v) => Math.floor((v - this.origin) / r), ctr = (i) => this.origin + (i + 0.5) * r;
     const ri = ci(R.x), rj = ci(R.z); if (ri < 2 || rj < 2 || ri >= n - 2 || rj >= n - 2) return null;
     const i0 = Math.max(0, Math.min(n - W, ri - (W >> 1))), j0 = Math.max(0, Math.min(n - W, rj - (W >> 1)));   // okno 7,5 × 7,5 m wokół robota
@@ -114,7 +115,7 @@ export class HideMap {
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
       const c = g2(i, j), v = this.occ[c], hang = this.over[c] > 10, tall = hang && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // tall: ściana / szafa widziana tylko wyżej
       if (!goUnder && ((hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) || this.maybe[c] > 15)) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < W && y < W) soft[y * W + x] = 1; }
-      if (!(v > 35 || tall)) continue;
+      if (!(v > 35 || tall) || (trust && this.near[c] > trust * 50)) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
     const rc = radius / r, si = ri - i0, sj = rj - j0, s = sj * W + si;
@@ -128,7 +129,7 @@ export class HideMap {
         if (!a && !b) continue; const i = x + a, j = y + b; if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1) continue;
         const m = j * W + i; if (done[m]) continue;
         const nearR = Math.abs(i - si) <= 2 && Math.abs(j - sj) <= 2; if (dist[m] < rc && !(nearR && dist[m] > 0.5) && !(dist[m] > dist[k] && dist[k] < rc)) continue;   // ze ścisku wolno tylko wyjeżdżać
-        const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && (this.solid[c] || u > 16)) continue;
+        const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && ((this.solid[c] && !trust) || u > 16)) continue;
         const sd = S ? Math.hypot(ctr(i + i0) - S.x, ctr(j + j0) - S.z) : 9; if (sd < 0.45 && sd < sk) continue;   // nie przejeżdżaj szukającemu po nogach
         const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * (soft[m] ? 8 : 1) * (sd < 1.1 ? 2.5 : 1);
         if (w < g[m]) { g[m] = w; from[m] = k; unk[m] = u; heap.push(m, w); }
@@ -158,13 +159,13 @@ export class HideMap {
   }
 
   /* Dokąd jechać, żeby zobaczyć coś nowego: wolne miejsce na granicy nieznanego (np. próg drugiego pokoju), z dala od miejsc, gdzie już się rozglądałem. */
-  frontier(R, { visited = [], radius = 0.12, under = true, yaw = 0, keep = null } = {}) {
-    const q = this.reach(R, null, { radius, under }); if (!q) return null;
+  frontier(R, { visited = [], radius = 0.12, under = true, yaw = 0, keep = null, sure = 0, trust = 0 } = {}) {   // sure (m): przeszkody widziane tylko z dalej niż tyle też są „nieznane” (np. otwarte drzwi, które z 3 m wyglądały na ścianę)
+    const q = this.reach(R, null, { radius, under, trust }); if (!q) return null;
     const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
     for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
       const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] || this.occ[c] > -5) continue;
-      let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
-      if (u < 9) continue;
+      let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; else if (sure && this.occ[e] > 20 && this.near[e] > sure * 50) u += 2; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
+      if (u < (trust ? 14 : 9)) continue;
       const x = this.origin + (i + i0 + 0.5) * this.res, z = this.origin + (j + j0 + 0.5) * this.res;
       let vd = 9; for (const v of visited) vd = Math.min(vd, Math.hypot(v.x - x, v.z - z)); if (vd < 0.8) continue;
       const d = Math.hypot(x - R.x, z - R.z) || 1, ahead = (-(x - R.x) * Math.sin(y) - (z - R.z) * Math.cos(y)) / d;
@@ -186,9 +187,19 @@ export class HideMap {
     for (let j = 1; j < q.W - 1; j++) for (let i = 1; i < q.W - 1; i++) { const k = j * q.W + i; if (!(q.g[k] < 9)) continue; const x = this.origin + (i + q.i0 + 0.5) * this.res, z = this.origin + (j + q.j0 + 0.5) * this.res, d = Math.hypot(x - P.x, z - P.z); if (d < 1 && (!b || d + 0.05 * q.g[k] < b.v)) b = { v: d + 0.05 * q.g[k], x, z, k }; }
     return b ? { x: b.x, z: b.z, path: this.pathTo(q, b.k) } : null;
   }
+  // odległość środka robota od najbliższej przeszkody na mapie (m, najwyżej max)
+  clearance(x, z, max = 0.35) { let b = max; for (let dz = -max; dz <= max; dz += this.res) for (let dx = -max; dx <= max; dx += this.res) { const d = Math.hypot(dx, dz); if (d < b) { const c = this.cell(x + dx, z + dz); if (c >= 0 && this.occ[c] > 35) b = d; } } return b; }
+  // robot zakleszczony w swojej mapie: wokół niego zapomnij niepewne przeszkody (zobaczy je na nowo)
+  soften(x, z, r = 0.6) { for (let dz = -r; dz <= r; dz += this.res) for (let dx = -r; dx <= r; dx += this.res) if (dx * dx + dz * dz <= r * r) { const c = this.cell(x + dx, z + dz); if (c >= 0 && this.occ[c] > 0) this.occ[c] = 0; if (c >= 0) this.solid[c] = 0; } }
+  // trasa w stronę dalekiego P: do osiągalnego miejsca, z którego jest do P najbliżej (okno 7,5 m; przy powrocie na start powtarzane)
+  toward(R, P, { radius = 0.12, under = true } = {}) {
+    const q = this.reach(R, null, { radius, under }); if (!q) return null; const d0 = Math.hypot(P.x - R.x, P.z - R.z); let b = null;
+    for (let j = 1; j < q.W - 1; j++) for (let i = 1; i < q.W - 1; i++) { const k = j * q.W + i; if (!(q.g[k] < 9) || q.g[k] < 0.2) continue; const x = this.origin + (i + q.i0 + 0.5) * this.res, z = this.origin + (j + q.j0 + 0.5) * this.res, d = Math.hypot(x - P.x, z - P.z), v = d + 0.15 * q.g[k]; if (!b || v < b.v) b = { v, d, x, z, k }; }
+    return b && (b.d < d0 - 0.15 || b.d < 0.25) ? { x: b.x, z: b.z, path: this.pathTo(q, b.k) } : null;
+  }
   freeArea() { let n = 0; for (const v of this.occ) if (v < -5) n++; return n * this.res * this.res; }   // m² widzianej wolnej podłogi
   // zapomnij większość mapy (po dłuższej jeździe odometria i tak się rozjeżdża)
-  forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed]) a.fill(0); this.lo.fill(9); this.labels = []; }
+  forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed]) a.fill(0); this.lo.fill(9); this.near.fill(250); this.labels = []; }
 
   // nazwa zasłony: najbliższy mebel z detekcji, inaczej „róg” (coś wysokiego) albo „przeszkoda”
   addLabel(pl, x, z, yaw) {   // kierunek z detekcji -> pierwsza rzecz na mapie w tym kierunku
@@ -234,6 +245,18 @@ export function eyeLineCovered(pts, azDeg, dist, camH = 0.19, eye = 1.55) {
 }
 
 // Najbliższa przeszkoda w pasie szerokości robota prosto przed nim (m) – dokładniejsza z bliska niż stożek ±15°.
+// Wolny kierunek w pasie o szerokości robota: szuka obrotu a (° w lewo) najbliżej want, przy którym przed robotem jest co najmniej need metrów.
+// pts względem kamery; camF: kamera tyle przed osią kół (obrót jest wokół osi). Zwraca { a, free } albo null.
+export function gapAim(pts, { want = 0, half = 0.1, pass = 0.23, camF = 0, need = 0.6, max = 30 } = {}) {
+  const P = []; for (let k = 0; k < pts.length; k += 3) { const F = pts[k + 1], h = pts[k + 2]; if (F < 1.3 && Math.abs(pts[k]) < 0.8 && h > Math.max(0.05, 0.07 * F) && h < pass) P.push(pts[k], F + camF); }
+  let best = null;
+  for (let a = -max; a <= max; a += 3) {
+    const c = Math.cos(a * DEG), s = Math.sin(a * DEG), L = [9, 9, 9]; let edge = 0.3;   // trzy najbliższe punkty w pasie; edge: ile miejsca z boku
+    for (let k = 0; k < P.length; k += 2) { const x = P[k] * c + P[k + 1] * s, f = P[k + 1] * c - P[k] * s; if (f < 0.05 || f > need + camF) continue; const ax = Math.abs(x); if (ax < half) { if (f < L[2]) { L[2] = f; L.sort((p, q) => p - q); } } else if (ax - half < edge) edge = ax - half; }
+    const free = L[2] - camF; if (free < need) continue; const v = Math.abs(a - want) - 60 * Math.min(edge, 0.1); if (!best || v < best.v) best = { a, free, v };
+  }
+  return best;
+}
 export function corridorFront(pts, half = 0.12, pass = 0.23) {
   const L = []; for (let k = 0; k < pts.length; k += 3) { const F = pts[k + 1], h = pts[k + 2]; if (F < 1.5 && Math.abs(pts[k]) < half && h > Math.max(0.05, 0.07 * F) && h < pass) L.push(F); }
   return L.length < 3 ? Infinity : L.sort((a, b) => a - b)[2];

@@ -518,5 +518,6 @@ t("szybko obracający się robot (jak w logu: ~170°/s) i opóźniona detekcja: 
   assert.equal(looksAfterFound, 0, "po znalezieniu nie zaczynał szukać od nowa");
   assert.ok(d < 0.8, "dojechał blisko: " + d.toFixed(2));
 });
+t("komendy zwiedzania", () => { for (const q of ["zwiedzaj mieszkanie", "robot eksploruj", "zrób mapę", "poznaj mieszkanie"]) assert.equal(parseIntent(q), "explore", q); assert.equal(parseIntent("rozejrzyj się"), "look"); assert.equal(parseIntent("szukaj mnie"), "find"); });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);

@@ -25,13 +25,20 @@ function hit(ox, oy, oz, dx, dy, dz, boxes) {
   return best;
 }
 export class World {
-  constructor({ boxes, seeker, start = { x: 0, z: 0, yaw: 0 }, scale = 0.55, noise = 0.03, speedK = 1, turnK = 1, seed = 1, robotH = 0.28, robotR = 0.1, camH = 0.25, tilt = 5, tiltErr = 0, real = false }) {
+  constructor({ boxes, seeker, start = { x: 0, z: 0, yaw: 0 }, scale = 0.55, noise = 0.03, speedK = 1, turnK = 1, seed = 1, robotH = 0.28, robotR = 0.1, camH = 0.25, tilt = 5, camF = 0.06, tiltErr = 0, real = false }) {
+    this.camF = camF;   // kamera tyle przed osią kół; obrót jest wokół osi
     Object.assign(this, { boxes, seeker, r: { ...start }, scale, noise, speedK, turnK, robotH, robotR, camH, tilt, tiltErr }); this.s = seed; this.real = real; this.wv = 0; this.phase = seed * 1.7; this.W = 72; this.H = 96; this.bumps = 0; this.path = [];
   }
   rnd() { this.s = (this.s * 1103515245 + 12345) & 0x7fffffff; return this.s / 0x7fffffff; }
+  get cam() { const y = this.r.yaw * D2R; return { x: this.r.x - Math.sin(y) * this.camF, z: this.r.z - Math.cos(y) * this.camF, yaw: this.r.yaw }; }
+  // kształt robota: oś z kołami (16 cm), nos 13 cm przed osią, ogon 7 cm za nią; najwyższa rzecz niżej niż robotH go zatrzyma
+  hits(x, z, yaw) {
+    const y = yaw * D2R, C = this.camF ? [[0, 0.082], [0.075, 0.052], [-0.03, 0.045]] : [[0, this.robotR]];
+    return [...this.boxes, this.person()].some((b) => b.y0 < this.robotH && C.some(([o, R]) => { const px = x - Math.sin(y) * o, pz = z - Math.cos(y) * o, dx = Math.max(b.x0 - px, 0, px - b.x1), dz = Math.max(b.z0 - pz, 0, pz - b.z1); return dx * dx + dz * dz < R * R; }));
+  }
   person() { const s = this.seeker; return box(s.x - 0.22, s.x + 0.22, s.z - 0.15, s.z + 0.15, 0, 1.75, "człowiek"); }
   frame() {   // obraz głębi (RGBA, jak z modelu) + zakres
-    const { W, H, r } = this, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 1.3 || this.rnd() < 0.25))), this.person()], d = new Float32Array(W * H);
+    const { W, H } = this, r = this.cam, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 1.3 || this.rnd() < 0.25))), this.person()], d = new Float32Array(W * H);
     const scale = real ? 1 : this.scale, fb = 0.15 * Math.exp(0.4 * Math.sin(2 * y + this.phase) + 0.2 * (this.rnd() - 0.5)), fa = fb * Math.exp(0.9 * Math.sin(1.3 * y + 2.1 * this.phase) + 0.2 * (this.rnd() - 0.5)), noise = real ? this.noise * 0.4 : this.noise; this.lastScale = scale; this.lastFit = real ? { a: fa, b: fb } : { a: 0, b: scale };
     const fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), n1 = this.rnd() * 6, n2 = this.rnd() * 6, g = 1 + (this.rnd() - 0.5) * noise;
     for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
@@ -48,7 +55,7 @@ export class World {
   }
   // mały szary obraz 48×64 z kamery: jasność ścian i mebli, słaby wzór na powierzchniach, szum matrycy, pływająca ekspozycja
   image(pxNoise = 2) {
-    const w = 48, h = 64, { r } = this, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes, this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
+    const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes, this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
     for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
       let s = 0; for (const [a, b] of [[0.25, 0.25], [0.75, 0.75]]) {
         const X = (u + a - w / 2) / f, Y = (v + b - h / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th), dx = -Math.sin(y) * F + Math.cos(y) * X, dz = -Math.cos(y) * F - Math.sin(y) * X;
@@ -62,16 +69,18 @@ export class World {
   }
   // detekcja człowieka: widać, gdy odsłonięte jest dość ciała; ramka = odsłonięta część w kadrze
   dets() {
-    const { r, seeker: s } = this, half = Math.atan(Math.tan(32.5 * D2R) * 0.75) / D2R, dx = s.x - r.x, dz = s.z - r.z, D = Math.hypot(dx, dz), b = Math.atan2(-dx, -dz) / D2R, a = -wrap(b - r.yaw);
+    const { seeker: s } = this, r = this.cam, half = Math.atan(Math.tan(32.5 * D2R) * 0.75) / D2R, dx = s.x - r.x, dz = s.z - r.z, D = Math.hypot(dx, dz), b = Math.atan2(-dx, -dz) / D2R, a = -wrap(b - r.yaw);
     if (Math.abs(a) > half + 3) return [];
     let top = 9, bot = -9, n = 0; for (let h = 0.03; h <= 1.75; h += 0.06) { const y = 0.5 - Math.tan(Math.atan2(h - this.camH, D) - this.tilt * D2R) / Math.tan(32.5 * D2R) / 2; if (y < 0 || y > 1) continue; if (hit(r.x, this.camH, r.z, dx, h - this.camH, dz, this.boxes) < 0.98) continue; n++; top = Math.min(top, y); bot = Math.max(bot, y); }
     return n >= 5 ? [{ cls: CLS.person, id: 1, cx: Math.max(-1, Math.min(1, Math.tan(a * D2R) / Math.tan(half * D2R))), h: bot - top, bot: bot > 0.95 ? 1 : bot, yaw: r.yaw }] : [];
   }
   step(m, dt) {
     const p = (x) => (Math.abs(x) < 0.02 ? 0 : Math.sign(x) * (0.25 + 0.75 * Math.min(1, Math.abs(x)))), k = 0.5, v = (m.l + m.r) / 2 * k, w = (m.l - m.r) / 2 * k;
-    const want = -p(w) * (this.real ? 430 : 330) * this.turnK * (Math.abs(v) > 0.05 ? 0.35 : 1); this.wv = this.real ? this.wv + (want - this.wv) * (this.lag ? Math.min(1, dt / this.lag) : 0.5) : want; this.r.yaw += this.wv * dt; const s = p(v) * 0.6 * this.speedK * dt, y = this.r.yaw * D2R, nx = this.r.x - Math.sin(y) * s, nz = this.r.z - Math.cos(y) * s, R = this.robotR;
-    const col = [...this.boxes, this.person()].some((b) => b.y0 < this.robotH && nx > b.x0 - R && nx < b.x1 + R && nz > b.z0 - R && nz < b.z1 + R);
-    if (col) { this.bumps++; } else { this.r.x = nx; this.r.z = nz; }
+    const want = -p(w) * (this.real ? 430 : 330) * this.turnK * (Math.abs(v) > 0.05 ? 0.35 : 1); this.wv = this.real ? this.wv + (want - this.wv) * (this.lag ? Math.min(1, dt / this.lag) : 0.5) : want;
+    const inHit = this.hits(this.r.x, this.r.z, this.r.yaw), ny = this.r.yaw + this.wv * dt; let col = false; if (!inHit && this.hits(this.r.x, this.r.z, ny)) { col = true; this.wv = 0; } else this.r.yaw = ny;
+    const s = p(v) * 0.6 * this.speedK * dt, y = this.r.yaw * D2R, nx = this.r.x - Math.sin(y) * s, nz = this.r.z - Math.cos(y) * s;
+    if (!inHit && this.hits(nx, nz, this.r.yaw)) col = true; else { this.r.x = nx; this.r.z = nz; }
+    if (col) this.bumps++;
     const l = this.path[this.path.length - 1]; if (!l || Math.hypot(l[0] - this.r.x, l[1] - this.r.z) > 0.1) this.path.push([+this.r.x.toFixed(2), +this.r.z.toFixed(2)]);
   }
   // prawda: jaka część robota jest niewidoczna z oczu szukającego (9 punktów)
@@ -79,13 +88,13 @@ export class World {
   under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
 }
 // przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
-export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1, act = null, turn = false } = {}) {
-  const c = { useMind: false, hfovDeg: 51.1, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, stall = true, floorSeen = 1, act = { tau: 0.05, lag: 0.1 }, turn: withTurn = true } = {}) {
+  const c = { useMind: false, hfovDeg: 51.1, camFwd: W.camF, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
   const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
   const guard = new StallGuard(); let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
   // act: { tau, lag } – silniki z opóźnieniem jak w robocie; turn: mózg z modelem obrotu
-  const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (turn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
+  const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (withTurn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
   says.push(b.command(cmd, 0, W.r.yaw));
   const st0 = b.state;
   for (let i = 0; i < maxS * 20 && b.state === st0; i++) {

@@ -267,17 +267,17 @@ function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a
 // (w logu ponad 1 m/s, razem dziesiątki metrów). Kierunek liczy z żyroskopu i jest dobry. Dlatego: kierunek z ARCore, a droga z komend silników.
 // Gdy ktoś robota podniesie (silniki stoją, a zmienia się pochylenie, przechył albo kierunek), pozycję przez ten czas podaje ARCore – z ręki widzi dobrze.
 const wheel = (x) => (Math.abs(x) < 0.005 ? 0 : Math.sign(x) * (0.25 + 0.75 * Math.min(1, Math.abs(x))));   // jak w programie Pico
-export class RobotPose {
-  constructor({ mps = 0.6, tau = 0.12, lag = 0.15 } = {}) { Object.assign(this, { mps, tau, lag }); this.q = [[-1e9, 0]]; this.v = 0; this.onT = -1e9; this.carried = false; this.flips = 0; this.cut = 0; this.way = 0; this.rest = null; this.quiet = []; }
+export class RobotPose {   // camF (m): kamera tyle przed osią kół – przy obrocie w miejscu zatacza łuk
+  constructor({ mps = 0.6, tau = 0.12, lag = 0.15, camF = 0 } = {}) { Object.assign(this, { mps, tau, lag, camF }); this.q = [[-1e9, 0]]; this.v = 0; this.onT = -1e9; this.carried = false; this.flips = 0; this.cut = 0; this.way = 0; this.rest = null; this.quiet = []; }
   motors(now, l, r) { const u = (wheel(l) + wheel(r)) / 2; if (Math.abs(this.q[this.q.length - 1][1] - u) > 1e-6) this.q.push([now, u]); if (l || r) this.onT = now; while (this.q.length > 2 && this.q[1][0] < now - 1500) this.q.shift(); }
   // prev: poprzednia pozycja na mapie, cand: co mówi ARCore, att: { tilt, roll } w °, k: nauczona poprawka prędkości
   next(prev, cand, now, dt, att = null, k = 1) {
     let h = cand.heading; if (Math.abs(wrapA(h - prev.heading)) > Math.max(0.45, 7 * dt)) { h = prev.heading; this.flips++; }
     if (att) this.hand(now, att, h);
     if (this.carried) { const dx = cand.x - prev.x, dz = cand.z - prev.z, d = Math.hypot(dx, dz), m = Math.min(1, (2.5 * dt) / Math.max(1e-6, d)); return { x: prev.x + dx * m, y: cand.y, z: prev.z + dz * m, heading: h }; }
-    let x = prev.x, z = prev.z;
+    const cf = this.camF; let x = prev.x - Math.sin(prev.heading) * cf, z = prev.z + Math.cos(prev.heading) * cf;   // oś kół
     for (let t = now - dt * 1000; t < now; ) { const d = Math.min(10, now - t); t += d; let u = 0; for (const e of this.q) { if (e[0] > t - this.tau * 1000) break; u = e[1]; } this.v += (u - this.v) * Math.min(1, d / 1000 / this.lag); const s = this.v * this.mps * k * d / 1000; x += Math.sin(h) * s; z -= Math.cos(h) * s; this.way += Math.abs(s); }
-    this.cut += Math.hypot(cand.x - x, cand.z - z); return { x, y: cand.y, z, heading: h };
+    x += Math.sin(h) * cf; z -= Math.cos(h) * cf; this.cut += Math.hypot(cand.x - x, cand.z - z); return { x, y: cand.y, z, heading: h };
   }
   hand(now, { tilt, roll }, h) {
     const still = now - this.onT > 900; if (!still) { this.quiet = []; this.rest = null; if (this.carried) this.carried = false; return; }
