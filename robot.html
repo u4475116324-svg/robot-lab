@@ -95,7 +95,10 @@
   #face.mood-angry #faceHead { animation: shake .12s 6; }
   #face.mood-dance #faceHead { animation: dance .7s ease-in-out infinite; }
   #face.mood-closed .dot { display: none; } #face.mood-closed .line { display: inline; }
-  #faceBig { position: absolute; bottom: 21%; left: 0; right: 0; text-align: center; font-size: min(26vw, 16vh); line-height: 1; pointer-events: none; }
+  #face .limb { fill: #000; stroke: #e9f3ff; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; } #face #arm-l, #face #arm-r, #face #leg-l, #face #leg-r, #face .tail { fill: none; } #face .paw { fill: #e9f3ff; }
+  #catBody, #catTrunk, #catArms { display: none; } #face.body #catBody, #face.body #catTrunk, #face.body #catArms { display: inline; }
+  #face.body svg { width: min(94vw, 58vh); margin-top: 9vh; max-height: 66vh; } #face .tail { transform-box: fill-box; transform-origin: 0% 90%; animation: wag 1.6s ease-in-out infinite; }
+  @keyframes wag { 50% { transform: rotate(-14deg); } }
   #faceStars { position: absolute; bottom: 17%; left: 0; right: 0; text-align: center; font-size: 20px; pointer-events: none; }
   #faceVer { position: absolute; top: 14px; left: 14px; color: #44525f; font: 12px sans-serif; pointer-events: none; }
   #faceStat { position: absolute; top: 12px; right: 12px; max-width: 62vw; display: flex; flex-direction: column; align-items: flex-end; color: #8ba0b8; font: 600 14px/1.25 sans-serif; text-align: right; pointer-events: none; }
@@ -130,7 +133,10 @@
 <body>
 <div id="ui">
 <div id="face" hidden>
-  <svg viewBox="0 -10 300 230" aria-label="mordka kota">
+  <svg id="faceSvg" viewBox="0 -10 300 230" aria-label="mordka kota">
+    <g id="catBody"><path class="limb" id="leg-l"/><path class="limb" id="leg-r"/></g>
+    <g id="catUp">
+    <g id="catTrunk"><path class="limb tail" d="M176 284 C 232 290 238 238 262 250"/><path class="limb" d="M116 204 C 104 236 112 282 130 292 L170 292 C 188 282 196 236 184 204 C 170 190 130 190 116 204 Z"/></g>
     <g id="faceHead">
       <!-- uszy: proste trójkąty; drgają co jakiś czas, opadają przy smutku, kładą się przy złości -->
       <path class="ear l" d="M62 62 L78 4 L122 40"/>
@@ -150,10 +156,11 @@
       <text id="faceFish" x="150" y="160" text-anchor="middle">🐟</text>
       <text class="qmark" x="244" y="56">?</text>
     </g>
+    </g>
+    <g id="catArms"><path class="limb" id="arm-l"/><path class="limb" id="arm-r"/><circle class="paw" id="paw-l" r="11"/><circle class="paw" id="paw-r" r="11"/></g>
   </svg>
   <div id="faceStat"><span id="faceIcon"></span><span id="faceStatText"></span></div>
   <div id="faceMsg"></div>
-  <div id="faceBig"></div>
   <div id="faceStars"></div>
   <div id="faceVer"></div>
   <div id="faceExit" aria-label="wyjście: przytrzymaj"></div>
@@ -331,6 +338,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.10.0"></script>
+<script type="module" src="js/app.js?v=0.10.1"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { poses, KotekMowi, MOVES } from "../js/pose.js"; import { parseCommand } from "../js/brain.js";
+import { poses, bodyFor, BODY, KotekMowi, MOVES } from "../js/pose.js"; import { parseCommand } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 let sd = 7; const rnd = () => (sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 // człowiek przodem: jego lewa strona jest w obrazie po prawej; ręka = [łokieć, dłoń] względem barku (w długościach tułowia, x na zewnątrz)
@@ -14,4 +14,6 @@ t("kotek mówi: kto słucha, dostaje 10 gwiazdek; kto robi zawsze, traci na pods
 t("podstęp to polecenie bez „Kotek mówi”, a zwykłe zawsze z nim; każde ma obrazek", () => { const { S } = play((m, tr) => (tr ? null : m)); for (const r of S.filter((q) => q.big)) assert.ok(Object.values(MOVES).some((m) => m.icon === r.big && r.say.toLowerCase().includes(m.say))); assert.ok(S.some((r) => r.big && !/^Kotek mówi/.test(r.say)) || true); });
 t("nikogo nie widać: prosi o odsunięcie się i kończy, nie gra w nieskończoność", () => { const { S, T } = play(() => null, { none: true }); assert.ok(S.at(-1).end && !S.at(-1).win); assert.ok(T < 60000); assert.ok(S.some((r) => /Odsuńcie/.test(r.say || ""))); });
 t("głosem: kotek mówi", () => { for (const w of ["kotek mówi", "zagrajmy w kotek mówi", "robot zagrajmy w kotek mówi"]) assert.equal((parseCommand(w) || {}).intent, "kotekmowi", w); });
+t("kotek pokazuje to, o co prosi: jego własne ciało daje właściwą pozę", () => { const m = ([x, y]) => [300 - x, y]; for (const p of ["down", ...Object.keys(MOVES).filter((x) => x !== "head")]) {   // „na głowie” kotek ma większą głowę niż człowiek, więc miara człowieka tu nie pasuje
+    const b = bodyFor(p), k = Array.from({ length: 17 }, () => [0, 0, 0]), set = (i, q, u = 1) => { k[i] = [q[0], q[1] + u * b.dy, 1]; }; set(0, [150, 125]); set(5, m(BODY.shoulder)); set(6, BODY.shoulder); set(7, b.r.e, 0); set(8, b.l.e, 0); set(9, b.r.h, 0); set(10, b.l.h, 0); set(11, m(BODY.hip)); set(12, BODY.hip); set(13, m(b.knee), 0); set(14, b.knee, 0); assert.equal([...poses(k).set].join() || "down", p, p); } });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

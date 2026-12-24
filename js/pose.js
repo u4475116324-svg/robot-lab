@@ -34,6 +34,15 @@ export const MOVES = {
 };
 const pick = (a, rnd) => a[Math.floor(rnd() * a.length) % a.length];
 
+/* Ciało kotka na mordce: łokieć i łapka lewej strony ekranu (prawa = lustro względem x = 150), dy: o ile obniża się głowa z tułowiem, knee: kolano. */
+export const BODY = { shoulder: [116, 204], hip: [130, 292], foot: [118, 366],
+  down: { e: [92, 246], h: [84, 290] }, up: { e: [58, 160], h: [16, 34] }, side: { e: [66, 200], h: [14, 196] }, head: { e: [30, 128], h: [66, 58] }, hip_: { e: [62, 250], h: [118, 278] }, squat: { e: [80, 282], h: [72, 318], dy: 42, knee: [84, 336] } };
+// stawy kotka w danej pozie: { l: {e, h}, r: {e, h}, dy, knee }
+export function bodyFor(name) {
+  const m = ([x, y]) => [300 - x, y], q = BODY[name === "hip" ? "hip_" : name] || BODY.down, one = name === "one", L = one ? BODY.up : q, R = one ? BODY.down : q;
+  return { l: { e: L.e, h: L.h }, r: { e: m(R.e), h: m(R.h) }, dy: q.dy || 0, knee: q.knee || [122, 330] };
+}
+
 /* Kotek mówi: po „Kotek mówi: …” trzeba zrobić ruch, bez tych słów – nie wolno.
    intro -> ask (mówi polecenie i patrzy) -> note (wynik) -> znów ask; po 10 poleceniach koniec z liczbą gwiazdek. */
 export class KotekMowi {
@@ -54,7 +63,7 @@ export class KotekMowi {
     if (see.length && does === see.length) this.hits++; else if (!does) this.hits = 0;
     if (this.hits >= 2) { this.stars++; this.note(now, { mood: "love", sound: "ding", star: true, say: pick(["Brawo!", "Super!", "Świetnie!"], this.rnd) }); }
   }
-  note(now, r) { this.set("note", now, 2600); this.out.push({ ms: 2400, ...r }); }
+  note(now, r) { this.set("note", now, 2600); this.out.push({ pose: r.star ? "up" : "down", ms: 2400, ...r }); }
   tick(now, { speaking = false } = {}) {
     if (this.over) return this.take();
     if (this.phase === "ask" && !this.heardT && (this.voice ? now > this.at + 500 && (!speaking || now > this.at + 7000) : now > this.at + 1200)) { this.heardT = now; this.until = now + (this.trick ? 2600 : Math.max(3500, 6000 - 250 * this.round)); }
@@ -71,7 +80,7 @@ export class KotekMowi {
     const busy = new Set(this.people.flatMap((p) => [...p.set])), legs = this.people.length > 0 && this.people.every((p) => p.legs);
     const C = Object.keys(MOVES).filter((m) => m !== this.last && !busy.has(m) && (!MOVES[m].legs || legs)); this.move = this.last = pick(C.length ? C : ["up", "side"], this.rnd);
     this.trick = this.round > 1 && this.tricks < 2 && this.rnd() < 0.4; this.tricks = this.trick ? this.tricks + 1 : 0; this.round++;
-    const M = MOVES[this.move]; this.set("ask", now, 1e9); this.out.push({ mood: null, ms: 0, big: M.icon, say: (this.trick ? "" : "Kotek mówi: ") + (this.trick ? M.say[0].toUpperCase() + M.say.slice(1) : M.say) + "!" });
+    const M = MOVES[this.move]; this.set("ask", now, 1e9); this.out.push({ mood: null, ms: 0, pose: this.move, big: M.icon, say: (this.trick ? "" : "Kotek mówi: ") + (this.trick ? M.say[0].toUpperCase() + M.say.slice(1) : M.say) + "!" });
     return this.take();
   }
   end(r) { this.over = true; this.out.push({ ...r, end: true }); return this.take(); }
