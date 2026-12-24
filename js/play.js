@@ -176,3 +176,21 @@ export const isTech = (text) => !ASK.test(String(text)) && TECH.test(String(text
 // Na głos bez odgłosów i emocji: „Mrrrr”, „Mniam”, „Hi, hi”, „Miau” są tylko napisem – od tego są prawdziwe dźwięki. Pusty wynik = nic nie mów.
 const NOISE = /(?<!\p{L})(m+r+|mr+|mrau|miau|mniam|hi+|ha+|bip|gr+|łu{2,}|wi{3,}|uff|o(?=[,!])|ojej|hm+|jej|ej)(?!\p{L})[\s,.!?…]*/giu;
 export function forVoice(text) { const t = String(text).replace(NOISE, "").trim(); if (!/\p{L}/u.test(t)) return ""; return t[0].toUpperCase() + t.slice(1); }
+
+/* ---------- ikona w rogu mordki: co robot robi i czy zrozumiał ---------- */
+const ICON = { come: ["🚶", "jadę do Ciebie"], follow: ["🚶", "idę za Tobą"], find: ["🔍", "szukam Cię"], chase: ["🐈", "szukam kota"], hide: ["📦", "chowam się"], hidden: ["🤫", "schowany"], explore: ["🧭", "zwiedzam"], goto: ["📍", "jadę do miejsca"], manual: ["🕹️", "jadę, jak każesz"], turnTo: ["👀", "patrzę na Ciebie"], trick: ["✨", "sztuczka"], sway: ["🎵", "tańczę"] };
+const PHASE = { intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"] };
+// note: { kind: "what" | "name", heard } – ostatnia niezrozumiana wypowiedź; zwraca { icon, text, ask }
+export function statusIcon({ state = "idle", phase = null, asleep = false, stuck = false, hush = false, thinking = false, talking = false, mic = false, live = false, note = null } = {}) {
+  const q = note && note.heard ? `„${note.heard.trim().slice(0, 32)}”` : "";
+  if (note && note.kind === "name") return { icon: "🙋", text: `${q} – najpierw zawołaj „kotek”`, ask: true };
+  if (note) return { icon: "❓", text: q ? `Nie rozumiem: ${q}` : "Nie rozumiem", ask: true };
+  if (stuck) return { icon: "🚧", text: "coś mnie blokuje", ask: false };
+  if (hush) return { icon: "👂", text: "nasłuchuję", ask: false };
+  if (thinking) return { icon: "🤔", text: "myślę", ask: false };
+  const a = phase ? PHASE[phase] : ICON[state]; if (a) return { icon: a[0], text: a[1], ask: false };
+  if (asleep) return { icon: "💤", text: "śpię", ask: false };
+  if (talking) return { icon: "💬", text: "mówię", ask: false };
+  if (mic) return { icon: "👂", text: "słucham", ask: false };
+  return live ? { icon: "🔇", text: "nie słucham, dotknij mnie", ask: false } : { icon: "🌙", text: "kamera wyłączona", ask: false };
+}
