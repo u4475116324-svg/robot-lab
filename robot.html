@@ -96,9 +96,9 @@
   #face.mood-dance #faceHead { animation: dance .7s ease-in-out infinite; }
   #face.mood-closed .dot { display: none; } #face.mood-closed .line { display: inline; }
   #faceMsg { position: absolute; top: 9%; left: 6%; right: 6%; text-align: center; color: #e9f3ff; font: 700 clamp(20px, 6vw, 34px)/1.25 sans-serif; pointer-events: none; }
-  #faceBar { position: absolute; bottom: 8%; left: 0; right: 0; display: flex; justify-content: center; gap: 28px; }
-  #faceBar button { width: 84px; height: 84px; padding: 0; margin: 0; border-radius: 50%; border: 2px solid #2a3544; background: #0c1118; font-size: 42px; line-height: 1; }
-  #faceStop { display: none; } #face.playing #faceStop { display: block; } #face.playing #faceFeed, #face.playing #faceGame, #face.playing #faceDance { display: none; }
+  #faceBar { position: absolute; bottom: 8%; left: 0; right: 0; display: flex; justify-content: center; gap: 16px; }
+  #faceBar button { width: 74px; height: 74px; padding: 0; margin: 0; border-radius: 50%; border: 2px solid #2a3544; background: #0c1118; font-size: 38px; line-height: 1; }
+  #faceStop { display: none; } #face.playing #faceStop { display: block; } #face.playing #faceFeed, #face.playing #faceGame, #face.playing #faceBack, #face.playing #faceDance { display: none; }
   #faceExit { position: absolute; top: 0; left: 0; width: 90px; height: 90px; } #faceExit.on { background: radial-gradient(circle at 0 0, #33445a, transparent 70%); }
   #faceFish { font-size: 46px; opacity: 0; } #faceFish.eat { animation: eat 1.5s ease-in; }
   @keyframes eat { 0% { opacity: 1; transform: translate(0, 90px); } 60% { opacity: 1; transform: translate(0, 0); } 100% { opacity: 0; transform: translate(0, -8px) scale(.2); } }
@@ -148,7 +148,7 @@
   </svg>
   <div id="faceMsg"></div>
   <div id="faceExit" aria-label="wyjście: przytrzymaj"></div>
-  <div id="faceBar"><button id="faceFeed" aria-label="nakarm">🐟</button><button id="faceGame" aria-label="Baba Jaga patrzy">🙈</button><button id="faceDance" aria-label="taniec-stop">🎵</button><button id="faceStop" aria-label="koniec zabawy">✖️</button></div>
+  <div id="faceBar"><button id="faceFeed" aria-label="nakarm">🐟</button><button id="faceGame" aria-label="Baba Jaga patrzy">🙈</button><button id="faceBack" aria-label="Baba Jaga tyłem">🔄</button><button id="faceDance" aria-label="taniec-stop">🎵</button><button id="faceStop" aria-label="koniec zabawy">✖️</button></div>
   <div id="faceHint">wyjście: przytrzymaj lewy górny róg · albo powiedz „pokaż ekran”</div>
 </div>
 <header><h1>Robot</h1><span class="dim" id="ver"></span><a href="./" class="noar">menu</a></header>
@@ -214,6 +214,7 @@
     <button id="btnRemember">📍 Zapamiętaj miejsce</button>
     <button id="btnFace">😺 Mordka</button>
     <button id="btnGame">🙈 Baba Jaga</button>
+    <button id="btnBack">🔄 Baba Jaga tyłem</button>
     <button id="btnDance">🎵 Taniec-stop</button>
     <button data-cmd="where">Gdzie jesteś?</button>
     <button id="btnSaveMap" class="aronly">💾 Zapisz mapę mieszkania</button>
@@ -318,6 +319,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.9.1"></script>
+<script type="module" src="js/app.js?v=0.9.2"></script>
 </body>
 </html>

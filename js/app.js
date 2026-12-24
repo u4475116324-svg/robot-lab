@@ -1,21 +1,21 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.1";
-import { GridMap } from "./map.js?v=0.9.1";
-import { TurnModel } from "./turn.js?v=0.9.1";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.1";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.1";
-import { Pet, Gaze, BabaJaga, DanceStop, drawGame, smallTalk, isTech, forVoice } from "./play.js?v=0.9.1";
-import { StallGuard } from "./stall.js?v=0.9.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.9.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.2";
+import { GridMap } from "./map.js?v=0.9.2";
+import { TurnModel } from "./turn.js?v=0.9.2";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.2";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.2";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.2";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, isTech, forVoice } from "./play.js?v=0.9.2";
+import { StallGuard } from "./stall.js?v=0.9.2";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.9.2";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.9.1";
+const VERSION = "0.9.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -275,8 +275,8 @@ function cue(move, state, detail) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, continuous = false, stopHeardAt = -1e9;
 // robot niczym się nie zajmuje: stoi albo tylko obraca się w miejscu za człowiekiem / robi sztuczkę
-const calm = () => /^(idle|hidden|turnTo|trick)$/.test(brain.state);
-const CHAT = new Set(["greet", "games", "play", "babajaga", "dancestop", "howareyou", "thanks", "bye", "likeme", "age", "clock", "name", "help", "joke", "feed"]);
+const calm = () => /^(idle|hidden|turnTo|trick|sway)$/.test(brain.state);
+const CHAT = new Set(["greet", "games", "play", "babajaga", "babajagaback", "dancestop", "howareyou", "thanks", "bye", "likeme", "age", "clock", "name", "help", "joke", "feed"]);
 function startListening(cont = false) {
   if (!SR) { say("Nie mam rozpoznawania mowy w tej przeglądarce."); return; }
   continuous = cont; if (listening) return;
@@ -405,8 +405,8 @@ function currentPose() { return arRunning && lastPose ? lastPose : null; }
 function doCommand(intent, arg) {
   log("command", { intent, arg });
   if (game) { if (intent === "stop") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); endGame("Koniec zabawy."); } return; }   // w grze robot nie jeździ: działa tylko „stop” i dotyk
-  if (intent === "babajaga" || intent === "dancestop") return startGame(intent);
-  if (intent === "play") return startGame(drawGame(lastGame));
+  if (intent === "babajaga" || intent === "babajagaback" || intent === "dancestop") return startGame(intent);
+  if (intent === "play") return startGame(drawGame(lastGame, Math.random, canTurn()));
   if (intent === "feed") { if (!faceOn) showFace(true); return react(pet.feed(performance.now())); }
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
@@ -781,8 +781,9 @@ function reactConfused(onlyName) {
   if (missN % 3 === 0) later(1500, () => say("Powiedz na przykład: chodź, szukaj mnie albo zatańcz."));
 }
 // mina na mordce: happy, love, sleep, confused, surprised, sad, angry, dance; ms = 0 – na stałe
-let moodTimer = null;
+let moodTimer = null, animUntil = 0, animMood = null;   // do animUntil trwa animacja: dotyk jej nie przerywa
 function setMood(mood, ms) {
+  animMood = mood; animUntil = mood && ms > 0 ? performance.now() + ms : 0;
   const f = $("#face"); f.className = f.className.replace(/\bmood-\S+/g, "").trim();
   if (mood) f.classList.add("mood-" + mood);
   clearTimeout(moodTimer);
@@ -817,13 +818,17 @@ function scheduleBlink() {
 /* ---------- zabawy na mordce: kotek reaguje na dotyk, „Baba Jaga patrzy” (logika w play.js) ---------- */
 const pet = new Pet({ now: performance.now() }), gaze = new Gaze(), SOUNDS = { chirp, giggle, ding, fanfare, munch, beep, purr: () => purr(1.6), growl: () => growl(0.8), meow: () => meow({ pitch: 1.05 }) };
 let lastGame = null, game = null, gameLook = null, playTimer = 0;
+let gameHome = 0;   // kierunek (°), w którym stoją gracze
+const canTurn = () => !!serialWriter && running && sensors.source !== "brak", wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
 function react(list) {
   for (const r of list) {
-    if (r.music !== undefined) { if (r.music) { startMusic(); if (serialWriter && running) brain.startTrick("sway", performance.now(), sensors.yaw); } else { stopMusic(); brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } }
+    if (r.music !== undefined) { if (r.music) { startMusic(); if (r.sway && canTurn()) brain.startSway(gameHome, performance.now(), sensors.yaw); } else { stopMusic(); brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } }
     if (r.sound) { try { SOUNDS[r.sound](); } catch {} }
     if (r.mood !== undefined) setMood(r.mood, r.ms);
+    if (r.center != null && Math.abs(r.center) > 0.3) gameHome = sensors.yaw - r.center * brain.cfg.hfovDeg / 2;   // ludzie stoją z boku kadru: następnym razem stań przodem do nich
+    if (r.turn && canTurn()) { const deg = wrap180(gameHome + (r.turn === "away" ? 176 : 0) - sensors.yaw); if (Math.abs(deg) > 6) brain.turnBy(deg, performance.now(), sensors.yaw, r.turn === "away" || Math.abs(deg) > 60 ? 7000 : 2600); }
     // obróć się do tego, kto się ruszył (w miejscu, powoli; tylko gdy mierzymy kąt, inaczej kręciłby się na ślepo)
-    if (r.look != null && serialWriter && running && sensors.source !== "brak" && Math.abs(r.look) > 0.2) { const deg = -r.look * brain.cfg.hfovDeg / 2; brain.turnBy(deg, performance.now(), sensors.yaw); log("game", { ev: "turn", deg: Math.round(deg) }); }
+    if (r.look != null && canTurn() && Math.abs(r.look) > 0.2) { const deg = -r.look * brain.cfg.hfovDeg / 2; brain.turnBy(deg, performance.now(), sensors.yaw); log("game", { ev: "turn", deg: Math.round(deg) }); }
     if (r.look != null) { gameLook = r.look; later(3200, () => { gameLook = null; }); }
     if (r.fish) { const f = $("#faceFish"); f.classList.remove("eat"); void f.getBoundingClientRect(); f.classList.add("eat"); }
     if (r.ear) { const e = $(Math.random() < 0.5 ? "#face .ear.l" : "#face .ear.r"); e.classList.add("twitch"); later(400, () => e.classList.remove("twitch")); }
@@ -837,9 +842,10 @@ async function startGame(kind = "babajaga") {
   brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); if (!faceOn) showFace(true);
   if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!faceOn || (!running && i > 5 && !$("#btnStart").disabled)) return; } await sleep(1200); }
   if (game || !running) return;
-  lastGame = kind; game = new (kind === "dancestop" ? DanceStop : BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); react(game.take());
+  if (kind === "babajagaback" && !canTurn()) { kind = "babajaga"; log("game", { ev: "no-motors" }); }   // bez silników albo żyroskopu nie ma jak się odwrócić
+  lastGame = kind; gameHome = sensors.yaw; game = new ({ dancestop: DanceStop, babajagaback: BabaBack }[kind] || BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); react(game.take());
 }
-function finishGame(ms, win = false) { stopMusic(); if (brain.state === "turnTo" || brain.state === "trick") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
+function finishGame(ms, win = false) { stopMusic(); if (/^(turnTo|trick|sway)$/.test(brain.state)) { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
 function endGame(text) { if (!game) return; finishGame(1500); if (text) react([{ mood: "happy", ms: 1500, say: text }]); }
 // własna mała klatka prosto z kamery, 10 razy na sekundę – nie czeka na wolniejszą detekcję, która daje tylko ramki ludzi
 const playCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
@@ -847,30 +853,30 @@ function gameFrame(now) {
   if (!playCtx || !running || !video.videoWidth) return;
   playCtx.drawImage(video, 0, 0, 48, 64); const px = playCtx.getImageData(0, 0, 48, 64).data, g = new Float32Array(48 * 64);
   for (let i = 0; i < g.length; i++) g[i] = 0.3 * px[i * 4] + 0.6 * px[i * 4 + 1] + 0.1 * px[i * 4 + 2];
-  game.frame(g, 48, 64, now, now - camDetAt < 2500 ? lastBoxes.filter((b) => b.cls === CLS.person).map((b) => ({ x1: b.x1 / srcW, x2: b.x2 / srcW, y1: b.y1 / srcH, y2: b.y2 / srcH })) : []);
+  game.frame(g, 48, 64, now, now - camDetAt < 2500 && camDetAt > game.at + 100 ? lastBoxes.filter((b) => b.cls === CLS.person).map((b) => ({ x1: b.x1 / srcW, x2: b.x2 / srcW, y1: b.y1 / srcH, y2: b.y2 / srcH })) : []);
   if (game.phase === "caught") log("game", { ev: "caught", round: game.round, ...game.last });
 }
 setInterval(() => {   // tempo zabaw: gra 10 razy na sekundę, kotek raz na sekundę
   const now = performance.now(); playTimer++;
-  if (game) { const ph = game.phase; if (ph === "look") gameFrame(now); react(game.tick(now, { speaking: !!talking })); if (game && game.phase !== ph && game.phase !== "caught") log("game", { ev: game.phase, round: game.round }); return; }
+  if (game) { const ph = game.phase; if (ph === "look") gameFrame(now); react(game.tick(now, { speaking: !!talking, turning: brain.state === "turnTo" })); if (game && game.phase !== ph && game.phase !== "caught") log("game", { ev: game.phase, round: game.round }); return; }
   if (faceOn && running && !pet.asleep && !talking && serialWriter && sensors.source !== "brak" && brain.state === "idle") {   // mordka: gdy człowiek wychodzi z kadru, obróć się za nim (w miejscu)
     const q = now - camDetAt < 1200 ? lastDets.filter((d) => d.cls === CLS.person && d.h > 0.25).sort((a, b) => b.h - a.h)[0] || null : null, deg = gaze.step(now, q, brain.cfg.hfovDeg / 2);
     if (deg) { brain.turnBy(deg, now, sensors.yaw); log("gaze", { deg: Math.round(deg), seen: !!q }); return; }
   }
-  if (playTimer % 10 || !faceOn || brain.state !== "idle") return;
+  if (playTimer % 10 || !faceOn || now < animUntil || talking || brain.state !== "idle") return;
   const live = running || arRunning;
   react(pet.tick(now, { person: live ? lastDets.some((d) => d.cls === CLS.person && d.h > 0.3) : null, tilt: sensors.tiltDeg, still: !lastMotors.l && !lastMotors.r }));
 }, 100);
 { // dotyk na mordce: krótkie dotknięcie, głaskanie (przesuwanie palca), a w grze – wygrana
   const F = $("#face"); let P = null; const btn = (e) => e.target.closest("button,#faceExit");
   F.addEventListener("pointerdown", (e) => { if (btn(e)) return; if (game) { const t = performance.now(); if (game.touch(t)) react(game.take()); return; } P = { x: e.clientX, y: e.clientY, way: 0, t: performance.now(), busy: !/^(idle|hidden|turnTo)$/.test(brain.state) }; });
-  F.addEventListener("pointermove", (e) => { if (!P || P.busy || game) return; P.way += Math.hypot(e.clientX - P.x, e.clientY - P.y); P.x = e.clientX; P.y = e.clientY; if (P.way > 90) react(pet.stroke(performance.now())); });
-  const up = () => { if (!P) return; const q = P; P = null; if (q.busy || game || q.way > 40) return;
+  F.addEventListener("pointermove", (e) => { if (!P || P.busy || game) return; P.way += Math.hypot(e.clientX - P.x, e.clientY - P.y); P.x = e.clientX; P.y = e.clientY; if (P.way > 90 && (performance.now() > animUntil || animMood === "love")) react(pet.stroke(performance.now())); });
+  const up = () => { if (!P) return; const q = P; P = null; if (q.busy || game || q.way > 40) return; if (performance.now() < animUntil) return pet.poke(performance.now());
     const r = $("#faceHead").getBoundingClientRect(), u = (q.x - r.left) / r.width, v = (q.y - r.top) / r.height; react(pet.tap(v < 0.25 && v > -0.2 ? "ear" : v > 0.6 && v < 1.15 && Math.abs(u - 0.5) < 0.25 ? "nose" : "face", performance.now())); };
   F.addEventListener("pointerup", up); F.addEventListener("pointercancel", () => { P = null; }); F.addEventListener("contextmenu", (e) => e.preventDefault());
   let hold = 0; const X = $("#faceExit"), off = () => { clearTimeout(hold); X.classList.remove("on"); };   // wyjście dla dorosłych: dwa dotknięcia dzieci robiły bez przerwy
   X.addEventListener("pointerdown", () => { X.classList.add("on"); hold = later(1500, () => { off(); showFace(false); }); }); for (const n of ["pointerup", "pointerleave", "pointercancel"]) X.addEventListener(n, off);
-  $("#faceFeed").onclick = () => { if (!game) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceDance").onclick = $("#btnDance").onclick = () => startGame("dancestop"); $("#faceStop").onclick = () => endGame("Koniec zabawy.");
+  $("#faceFeed").onclick = () => { if (!game && performance.now() > animUntil) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceBack").onclick = $("#btnBack").onclick = () => startGame("babajagaback"); $("#faceDance").onclick = $("#btnDance").onclick = () => startGame("dancestop"); $("#faceStop").onclick = () => endGame("Koniec zabawy.");
 }
 // oczy patrzą na człowieka/kota, przy obrocie – w stronę obrotu; gdy coś widzi – większe oczy
 function faceUpdate(res) {
@@ -1247,7 +1253,7 @@ document.addEventListener("pointerdown", unlockAudio, { once: true });
 document.addEventListener("click", (e) => {
   if (brain.state === "idle" || brain.state === "hidden" || (e.target.closest && e.target.closest("button,a,input,select,textarea,label,summary"))) return;
   log("tap-stop", { state: brain.state });
-  if (game || brain.state === "turnTo") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); return; }   // w grze dotyk zatrzymuje tylko obrót, nie zabawę
+  if (game || brain.state === "turnTo" || (faceOn && brain.state === "trick")) { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); return; }   // w grze dotyk zatrzymuje tylko obrót, nie zabawę
   doCommand("stop");
 }, true);
 $("#btnVoice").onclick = toggleVoice; updateVoiceBtn();

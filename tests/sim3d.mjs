@@ -97,7 +97,7 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow
   const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (withTurn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
   says.push(b.command(cmd, 0, W.r.yaw));
   const st0 = b.state;
-  for (let i = 0; i < maxS * 20 && (b.state === st0 || (follow && b.state !== "idle")); i++) {
+  for (let i = 0; i < maxS * 20 && (b.state === st0 || (follow && (b.state !== "idle" || b.st))); i++) {
     t += 50; let dF = false, zF = false; const rate = Math.abs(W.r.yaw - lastYaw) / 0.05; lastYaw = W.r.yaw;
     if (i % 3 === 0) q.push({ at: t + 200, k: "d", v: W.dets() });
     if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), fit: W.lastFit, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });

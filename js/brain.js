@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.9.1";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.9.2";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -44,6 +44,7 @@ export function parseCommand(text) {
   // ekran: mordka kota (przed „kot”, bo „tryb kota” to nie gonienie)
   if (/(mordk|minke|minka|buzk|wygas|zgas|wylacz ekran|tryb kota|spij ekran)/.test(n)) return { intent: "face" };
   if (/(pokaz ekran|wlacz ekran|obudz|zapal ekran)/.test(n)) return { intent: "screen" };
+  if (/(bab\w* jag|babajag)/.test(n) && /(tyl|odwroc|odwraca|muzyk)/.test(n)) return { intent: "babajagaback" };
   if (/(bab\w* jag|babajag)/.test(n)) return { intent: "babajaga" };
   if (/(taniec stop|tanca stop|tanczymy|stop taniec|potanczymy)/.test(n)) return { intent: "dancestop" };
   if (/(jakie|jakies|co|ktore|w co)\b.*\b(zabaw\w*|gry|gier|sie bawic|zagrac)/.test(n) && /(znasz|umiesz|potrafisz|masz)/.test(n)) return { intent: "games" };
@@ -90,7 +91,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "baba jaga tyłem", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
@@ -276,7 +277,7 @@ export const MOVES = {
   turnRightSlow:{ l: 0.22, r: -0.22, label: "POWOLI W PRAWO", cue: "powoli w prawo", arrow: "↻" },
   back:         { l: -0.4, r: -0.4, label: "DO TYŁU",       cue: "do tyłu",       arrow: "↓" },
 };
-export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się",
+export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się", sway: "tańczę",
   idle: "czekam", come: "jadę do ciebie", find: "szukam cię", chase: "gonię kota",
   hide: "chowam się", hidden: "schowany", trick: "sztuczka", manual: "ruch ręczny", goto: "jadę do miejsca", explore: "zwiedzam",
 };
@@ -285,7 +286,6 @@ export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się",
 
 // sztuczki: krótkie ruchy w miejscu (ruch, ms); „forward” tylko gdy z przodu wolno
 export const TRICKS = {
-  sway:   Array.from({ length: 40 }, (_, i) => [i % 2 ? "turnLeftSlow" : "turnRightSlow", i ? 420 : 210]),   // kołysanie w miejscu, bez jazdy
   dance:  [["turnLeft", 350], ["turnRight", 350], ["turnLeft", 350], ["turnRight", 350], ["back", 300], ["forward", 300], ["turnLeft", 1200], ["stop", 200]],
   spin:   [["turnLeft", 2600], ["stop", 200]],
   spinRight: [["turnRight", 2600], ["stop", 200]],
@@ -352,7 +352,9 @@ export class Brain {
   }
 
   // obróć się w miejscu o deg stopni (+ = w lewo); tylko z Pico, bez jazdy
-  turnBy(deg, now, yaw = 0) { this.reset("turnTo", now, yaw); this.turnB = yaw + deg; }
+  turnBy(deg, now, yaw = 0, ms = 2600) { this.reset("turnTo", now, yaw); this.turnB = yaw + deg; this.turnMs = ms; }
+  // kołysanie w miejscu wokół kierunku home (°), żeby przód został zwrócony do ludzi
+  startSway(home, now, yaw = 0) { this.reset("sway", now, yaw); this.turnB = home; }
   startTrick(name, now, yaw = 0) { this.reset("trick", now, yaw); this.seq = (TRICKS[name] || TRICKS.wiggle).map((x) => x.slice()); this.seqI = 0; this.seqT = now; }
 
   // Jazda do miejsca z mapy. opts: { arriveSay, finalState }
@@ -445,8 +447,9 @@ export class Brain {
         if (this.facing) { const mv = visible.bearing != null ? this.turnToB(visible.bearing, 7) : e > 0 ? "turnRightSlow" : "turnLeftSlow"; if (mv) return out(mv); this.facing = false; }
         return out("stop");
       }
+      case "sway": { const mv = this.turnToB(this.turnB + (Math.floor((now - this.t0) / 900) % 2 ? 14 : -14), 6); return out(mv || "stop"); }
       case "turnTo": {   // obrót w miejscu w stronę this.turnB (zabawy)
-        const mv = now - this.t0 < 2600 ? this.turnToB(this.turnB, 8) : null; if (mv) return out(mv); this.state = "idle"; return out("stop");
+        const mv = now - this.t0 < this.turnMs ? this.turnToB(this.turnB, 8) : null; if (mv) return out(mv); this.state = "idle"; return out("stop");
       }
       case "come": case "find": case "chase": {
         if (!this.map || loc) this.navTick(ctx);
