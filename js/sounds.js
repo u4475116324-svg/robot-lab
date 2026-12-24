@@ -73,3 +73,9 @@ export function beep() {
   }
 }
 export function unlockAudio() { try { ac(); } catch {} }
+// krótkie melodyjki i odgłosy do zabaw: [opóźnienie s, częstotliwość Hz, długość s]
+function notes(list, type = "triangle", vol = 0.3) { const a = ac(), t = a.currentTime; for (const [dt, fr, len] of list) { const o = a.createOscillator(), g = a.createGain(); o.type = type; o.frequency.value = fr; env(g, t + dt, 0.01, vol, len * 0.5, len * 0.5); o.connect(g); g.connect(a.destination); o.start(t + dt); o.stop(t + dt + len + 0.1); } }
+export function giggle() { notes([[0, 900, 0.07], [0.11, 1050, 0.07], [0.22, 920, 0.07], [0.33, 1120, 0.09]]); }
+export function ding() { notes([[0, 1175, 0.12], [0.1, 1568, 0.35]]); }
+export function fanfare() { notes([[0, 523, 0.14], [0.15, 659, 0.14], [0.3, 784, 0.14], [0.45, 1047, 0.3], [0.8, 784, 0.12], [0.93, 1047, 0.5]], "triangle", 0.4); }
+export function munch() { const a = ac(), t = a.currentTime; for (let i = 0; i < 5; i++) { const n = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain(); n.buffer = noiseBuffer(a, 0.12); f.type = "bandpass"; f.frequency.value = 700 + (i % 2) * 500; f.Q.value = 1.5; env(g, t + 0.3 + i * 0.26, 0.01, 0.7, 0.03, 0.06); n.connect(f); f.connect(g); g.connect(a.destination); n.start(t + 0.3 + i * 0.26); } }

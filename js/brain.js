@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.8.7";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.9.0";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -42,6 +42,8 @@ export function parseCommand(text) {
   // ekran: mordka kota (przed „kot”, bo „tryb kota” to nie gonienie)
   if (/(mordk|minke|minka|buzk|wygas|zgas|wylacz ekran|tryb kota|spij ekran)/.test(n)) return { intent: "face" };
   if (/(pokaz ekran|wlacz ekran|obudz|zapal ekran)/.test(n)) return { intent: "screen" };
+  if (/(bab\w* jag|baba jag|babajag|zagraj)/.test(n)) return { intent: "babajaga" };
+  if (/(nakarm|jedzenie|rybk|glodny|smacznego)/.test(n)) return { intent: "feed" };
   // zabawa i rozmowa (przed „kot”: „dobry kotek”, „zły kot” to nie gonienie)
   if (/(co umiesz|co potrafisz|jakie komendy|\bpomoc\b)/.test(n)) return { intent: "help" };
   if (/(jak sie nazywasz|jak masz na imie|kim jestes|twoje imie)/.test(n)) return { intent: "name" };
@@ -77,7 +79,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zagrajmy", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
