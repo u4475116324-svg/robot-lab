@@ -151,14 +151,14 @@ export class BabaBack extends BabaJaga {
 }
 
 /* ---------- rozmówki ---------- */
-export const GAMES = ["babajaga", "babajagaback", "dancestop"];
+export const GAMES = ["babajaga", "babajagaback", "dancestop", "kotekmowi"];
 // losuje zabawę, ale nie dwa razy z rzędu tę samą
 export function drawGame(last, rnd = Math.random, canTurn = true) { return pick(GAMES.filter((g) => g !== last && (canTurn || g !== "babajagaback")), rnd); }
 export function smallTalk(intent, { pet = null, now = new Date(), rnd = Math.random, name = "Robik" } = {}) {
   const h = now.getHours(), m = now.getMinutes();
   switch (intent) {
     case "greet": return pick([h < 18 && h > 4 ? "Dzień dobry!" : "Dobry wieczór!", "Cześć! Pobawimy się?", `Cześć, tu ${name}!`, "Hej, miło cię widzieć!"], rnd);
-    case "games": return "Znam Babę Jagę, Babę Jagę tyłem i taniec stop. Umiem też bawić się w chowanego. Powiedz: zabawmy się, a coś wylosuję.";
+    case "games": return "Znam Babę Jagę, Babę Jagę tyłem, taniec stop i kotek mówi. Umiem też bawić się w chowanego. Powiedz: zabawmy się, a coś wylosuję.";
     case "howareyou": return pet && pet.hunger > 0.6 ? "Trochę głodny jestem. Masz rybkę?" : pick(["Świetnie! Chcesz się pobawić?", "Dobrze, a u ciebie?", "Czekam, aż ktoś się ze mną pobawi."], rnd);
     case "thanks": return pick(["Proszę bardzo!", "Nie ma za co!"], rnd);
     case "bye": return pick(["Pa, pa! Wracaj szybko.", "Do zobaczenia!"], rnd);
@@ -179,7 +179,7 @@ export function forVoice(text) { const t = String(text).replace(NOISE, "").trim(
 
 /* ---------- ikona w rogu mordki: co robot robi i czy zrozumiał ---------- */
 const ICON = { come: ["🚶", "jadę do Ciebie"], follow: ["🚶", "idę za Tobą"], find: ["🔍", "szukam Cię"], chase: ["🐈", "szukam kota"], hide: ["📦", "chowam się"], hidden: ["🤫", "schowany"], explore: ["🧭", "zwiedzam"], goto: ["📍", "jadę do miejsca"], manual: ["🕹️", "jadę, jak każesz"], turnTo: ["👀", "patrzę na Ciebie"], trick: ["✨", "sztuczka"], sway: ["🎵", "tańczę"] };
-const PHASE = { intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"] };
+const PHASE = { intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"], ask: ["👀", "patrzę, co robicie"], note: ["⭐", "wynik"] };
 // note: { kind: "what" | "name", heard } – ostatnia niezrozumiana wypowiedź; zwraca { icon, text, ask }
 export function statusIcon({ state = "idle", phase = null, asleep = false, stuck = false, hush = false, thinking = false, talking = false, mic = false, live = false, note = null } = {}) {
   const q = note && note.heard ? `„${note.heard.trim().slice(0, 32)}”` : "";

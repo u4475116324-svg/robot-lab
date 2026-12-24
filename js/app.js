@@ -1,21 +1,22 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.4";
-import { GridMap } from "./map.js?v=0.9.4";
-import { TurnModel } from "./turn.js?v=0.9.4";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.4";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.4";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.4";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.9.4";
-import { StallGuard } from "./stall.js?v=0.9.4";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.9.4";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.10.0";
+import { GridMap } from "./map.js?v=0.10.0";
+import { TurnModel } from "./turn.js?v=0.10.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.10.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.10.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.10.0";
+import { KotekMowi, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.10.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.10.0";
+import { StallGuard } from "./stall.js?v=0.10.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.10.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.9.4";
+const VERSION = "0.10.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -276,7 +277,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, continuous = false, stopHeardAt = -1e9;
 // robot niczym się nie zajmuje: stoi albo tylko obraca się w miejscu za człowiekiem / robi sztuczkę
 const calm = () => /^(idle|hidden|turnTo|trick|sway)$/.test(brain.state);
-const CHAT = new Set(["greet", "games", "play", "babajaga", "babajagaback", "dancestop", "howareyou", "thanks", "bye", "likeme", "age", "clock", "name", "help", "joke", "feed"]);
+const CHAT = new Set(["greet", "games", "play", "babajaga", "babajagaback", "dancestop", "kotekmowi", "howareyou", "thanks", "bye", "likeme", "age", "clock", "name", "help", "joke", "feed"]);
 function startListening(cont = false) {
   if (!SR) { say("Nie mam rozpoznawania mowy w tej przeglądarce."); return; }
   continuous = cont; if (listening) return;
@@ -402,12 +403,16 @@ async function runMind(task, { forBrain = false } = {}) {
 
 /* ---------- komendy ---------- */
 function currentPose() { return arRunning && lastPose ? lastPose : null; }
+const DRIVES = new Set(["come", "find", "chase", "hide", "explore", "goto", "forward", "back", "left", "right", "turn", "left90", "right90", "dance", "spin", "spinRight", "trick", "greet"]);
+let laterCmd = null;
 function doCommand(intent, arg) {
   log("command", { intent, arg });
   if (game) { if (intent === "stop") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); endGame("Koniec zabawy."); } return; }   // w grze robot nie jeździ: działa tylko „stop” i dotyk
-  if (intent === "babajaga" || intent === "babajagaback" || intent === "dancestop") return startGame(intent);
+  if (intent === "babajaga" || intent === "babajagaback" || intent === "dancestop" || intent === "kotekmowi") return startGame(intent);
   if (intent === "play") return startGame(drawGame(lastGame, Math.random, canTurn()));
   if (intent === "feed") { if (!faceOn) showFace(true); return react(pet.feed(performance.now())); }
+  // po zabawie z pozami głębia dopiero się wczytuje: bez niej robot nie widzi przeszkód, więc jazda poczeka
+  if (intent === "stop") laterCmd = null; else if (running && !depth && DRIVES.has(intent)) { poseTest = wantPose = false; $("#btnPose").classList.remove("on"); $("#poseState").textContent = ""; laterCmd = { intent, arg, t: performance.now() }; return say("Chwileczkę, już się zbieram."); }
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (intent === "face") { showFace(true); return; }
@@ -598,10 +603,12 @@ async function startCameraMode() {
     }
     try {
       if (!mind.busy) {
-        const r = await detect(det, bmp);
+        if (wantPose !== !!poseNet) await swapModels();
+        const r = await (poseNet ? poseNet.predict(bmp, { conf: 0.4 }) : detect(det, bmp));
+        if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), p: lastPeople.map((k) => [...poses(k).set].join("+")) }); } }
         detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
         lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab;
-        if ((cycle % 2 === 0 && !game && !pet.asleep) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
+        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !pet.asleep) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
             applyBrainConfig(); const z = frameFit(d, yawAtGrab, tAtGrab); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
@@ -832,6 +839,8 @@ function react(list) {
     if (r.music !== undefined) { if (r.music) { startMusic(); if (r.sway && canTurn()) brain.startSway(gameHome, performance.now(), sensors.yaw); } else { stopMusic(); brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } }
     if (r.sound) { try { SOUNDS[r.sound](); } catch {} }
     if (r.mood !== undefined) setMood(r.mood, r.ms);
+    if (r.big !== undefined) $("#faceBig").textContent = r.big; else if (r.star || r.say) $("#faceBig").textContent = "";
+    if (r.star && game) $("#faceStars").textContent = "⭐".repeat(game.stars);
     if (r.center != null && Math.abs(r.center) > 0.3) gameHome = sensors.yaw - r.center * brain.cfg.hfovDeg / 2;   // ludzie stoją z boku kadru: następnym razem stań przodem do nich
     if (r.turn && canTurn()) { const deg = wrap180(gameHome + (r.turn === "away" ? 176 : 0) - sensors.yaw); if (Math.abs(deg) > 6) brain.turnBy(deg, performance.now(), sensors.yaw, r.turn === "away" || Math.abs(deg) > 60 ? 7000 : 2600); }
     // obróć się do tego, kto się ruszył (w miejscu, powoli; tylko gdy mierzymy kąt, inaczej kręciłby się na ślepo)
@@ -844,15 +853,36 @@ function react(list) {
   }
   sleeping = pet.asleep;
 }
+// model pozy tylko na czas zabawy, która go potrzebuje; wtedy głębia znika z pamięci, a po zabawie wraca (zamienia pętla kamery między klatkami)
+const POSE_FILE = "yolo26n-pose-320.tflite";
+let poseNet = null, wantPose = false, poseErr = null, poseTest = false, lastPeople = [], poseMs = 0;
+async function swapModels() {
+  const t0 = performance.now();
+  if (wantPose) {
+    try { depth && depth.free(); } catch {} depth = null; lastScan = null; lastDepthFrame = null;
+    try { poseNet = await loadModel(POSE_FILE); log("models", { pose: poseNet.device, ms: Math.round(performance.now() - t0) }); }
+    catch (e) { poseErr = String(e.message || e); wantPose = false; log("models", { err: poseErr }); }
+  }
+  if (!wantPose) {
+    try { poseNet && poseNet.free(); } catch {} poseNet = null; lastPeople = [];
+    if (!depth) { const t1 = performance.now(); depth = await loadModel(settings.depth); log("models", { depth: depth.device, ms: Math.round(performance.now() - t1) }); }
+    if (laterCmd) { const c = laterCmd; laterCmd = null; if (performance.now() - c.t < 30000) doCommand(c.intent, c.arg); }
+  }
+}
+async function usePose() { wantPose = true; poseErr = null; for (let i = 0; i < 900 && !poseNet && !poseErr && running; i++) await sleep(100); return !!poseNet; }
 async function startGame(kind = "babajaga") {
   if (game) return; if (arRunning || handMode) return say("Bawię się bez AR. Naciśnij Stop i zacznij od nowa.");
   brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); if (!faceOn) showFace(true);
   if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!faceOn || (!running && i > 5 && !$("#btnStart").disabled)) return; } await sleep(1200); }
   if (game || !running) return;
   if (kind === "babajagaback" && !canTurn()) { kind = "babajaga"; log("game", { ev: "no-motors" }); }   // bez silników albo żyroskopu nie ma jak się odwrócić
-  lastGame = kind; gameHome = sensors.yaw; game = new ({ dancestop: DanceStop, babajagaback: BabaBack }[kind] || BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); react(game.take());
+  if (kind === "kotekmowi") {
+    $("#faceMsg").textContent = "Chwileczkę, przygotowuję zabawę…"; poseTest = false;
+    if (!(await usePose()) || game || !faceOn) { const bad = !!poseErr; if (!game) wantPose = false; $("#faceMsg").textContent = ""; if (bad) say("Nie udało się wczytać tej zabawy."); return; }
+  }
+  lastGame = kind; gameHome = sensors.yaw; game = new ({ kotekmowi: KotekMowi, dancestop: DanceStop, babajagaback: BabaBack }[kind] || BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); react(game.take());
 }
-function finishGame(ms, win = false) { stopMusic(); if (/^(turnTo|trick|sway)$/.test(brain.state)) { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
+function finishGame(ms, win = false) { stopMusic(); if (/^(turnTo|trick|sway)$/.test(brain.state)) { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); } log("game", { ev: "end", win, round: game && game.round }); game = null; gameLook = null; wantPose = poseTest; $("#faceBig").textContent = ""; $("#faceStars").textContent = ""; pet.wake(performance.now()); pet.helloT = pet.seenT = performance.now(); $("#face").classList.remove("playing"); later(ms, () => { if (!game && faceOn) { setMood(null, 0); $("#faceMsg").textContent = win ? "Jeszcze raz? 🙈" : ""; } }); }
 function endGame(text) { if (!game) return; finishGame(1500); if (text) react([{ mood: "happy", ms: 1500, say: text }]); }
 // własna mała klatka prosto z kamery, 10 razy na sekundę – nie czeka na wolniejszą detekcję, która daje tylko ramki ludzi
 const playCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
@@ -883,7 +913,7 @@ setInterval(() => {   // tempo zabaw: gra 10 razy na sekundę, kotek raz na seku
   F.addEventListener("pointerup", up); F.addEventListener("pointercancel", () => { P = null; }); F.addEventListener("contextmenu", (e) => e.preventDefault());
   let hold = 0; const X = $("#faceExit"), off = () => { clearTimeout(hold); X.classList.remove("on"); };   // wyjście dla dorosłych: dwa dotknięcia dzieci robiły bez przerwy
   X.addEventListener("pointerdown", () => { X.classList.add("on"); hold = later(1500, () => { off(); showFace(false); }); }); for (const n of ["pointerup", "pointerleave", "pointercancel"]) X.addEventListener(n, off);
-  $("#faceFeed").onclick = () => { if (!game && performance.now() > animUntil) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceBack").onclick = $("#btnBack").onclick = () => startGame("babajagaback"); $("#faceDance").onclick = $("#btnDance").onclick = () => startGame("dancestop"); $("#faceStop").onclick = () => endGame("Koniec zabawy.");
+  $("#faceFeed").onclick = () => { if (!game && performance.now() > animUntil) react(pet.feed(performance.now())); }; $("#faceGame").onclick = $("#btnGame").onclick = () => startGame(); $("#faceBack").onclick = $("#btnBack").onclick = () => startGame("babajagaback"); $("#faceDance").onclick = $("#btnDance").onclick = () => startGame("dancestop"); $("#facePose").onclick = $("#btnPoseGame").onclick = () => startGame("kotekmowi"); $("#btnPose").onclick = () => { if (!running) return say("Najpierw naciśnij Start bez mapy."); if (game) return; poseTest = !poseTest; wantPose = poseTest; $("#btnPose").classList.toggle("on", poseTest); if (!poseTest) $("#poseState").textContent = ""; }; $("#faceStop").onclick = () => endGame("Koniec zabawy.");
 }
 // oczy patrzą na człowieka/kota, przy obrocie – w stronę obrotu; gdy coś widzi – większe oczy
 function faceUpdate(res) {
@@ -1128,7 +1158,7 @@ function stopAll() {
   cleanup();
 }
 async function cleanup() {
-  running = false;
+  running = false; wantPose = false; poseTest = false; laterCmd = null; lastPeople = []; $("#poseState").textContent = ""; $("#btnPose").classList.remove("on"); try { poseNet && poseNet.free(); } catch {} poseNet = null;
   saveMap();
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
@@ -1189,6 +1219,13 @@ function drawLoop() {
       const furn = FURN_COCO[b.cls], col = b.cls === CLS.person ? "#3ddc84" : furn ? "#4da3ff" : "#ffb020"; ctx.strokeStyle = col; ctx.fillStyle = col;
       ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
       ctx.fillText(`${b.cls === CLS.person ? "człowiek" : furn ? furn : "kot"}${b.id != null ? " #" + b.id : ""} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
+    }
+    if (poseTest) {   // test póz: szkielet, nazwa pozy i czas modelu na podglądzie
+      ctx.strokeStyle = ctx.fillStyle = "#ffd479";
+      for (const k of lastPeople) { ctx.beginPath(); for (const [a, b] of SKELETON) if (k[a][2] > 0.4 && k[b][2] > 0.4) { ctx.moveTo(k[a][0] * sx, k[a][1] * sy); ctx.lineTo(k[b][0] * sx, k[b][1] * sy); } ctx.stroke(); }
+      const names = lastPeople.map((k) => { const q = poses(k), n = [...q.set].map((x) => POSES[x].name).join(" + "); return n || (q.arms ? "zwykle stoi" : "nie widzę rąk"); });
+      names.forEach((n, i) => { const k = lastPeople[i]; ctx.fillText(n, Math.max(4, Math.min(k[5][0], k[6][0]) * sx - 20), Math.max(20, k[0][1] * sy - 40)); });
+      $("#poseState").textContent = poseNet ? `model pozy ${Math.round(poseMs)} ms · ${names.length ? names.join(" | ") : "nikogo nie widzę"}` : "wczytuję model pozy…";
     }
     drawRadar(rc, radar.width, radar.height); requestAnimationFrame(step);
   };
