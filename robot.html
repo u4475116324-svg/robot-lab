@@ -95,6 +95,7 @@
   #face.mood-angry #faceHead { animation: shake .12s 6; }
   #face.mood-dance #faceHead { animation: dance .7s ease-in-out infinite; }
   #face.mood-closed .dot { display: none; } #face.mood-closed .line { display: inline; }
+  #faceVer { position: absolute; top: 14px; left: 14px; color: #44525f; font: 12px sans-serif; pointer-events: none; }
   #faceStat { position: absolute; top: 12px; right: 12px; max-width: 62vw; display: flex; flex-direction: column; align-items: flex-end; color: #8ba0b8; font: 600 14px/1.25 sans-serif; text-align: right; pointer-events: none; }
   #faceIcon { font-size: 40px; line-height: 1.15; } #faceStat.ask { color: #ffd479; font-size: 17px; } #faceStat.ask #faceIcon { font-size: 60px; animation: bob 1s infinite; }
   #faceMsg { position: absolute; top: 15%; left: 6%; right: 6%; text-align: center; color: #e9f3ff; font: 700 clamp(20px, 6vw, 34px)/1.25 sans-serif; pointer-events: none; }
@@ -150,6 +151,7 @@
   </svg>
   <div id="faceStat"><span id="faceIcon"></span><span id="faceStatText"></span></div>
   <div id="faceMsg"></div>
+  <div id="faceVer"></div>
   <div id="faceExit" aria-label="wyjście: przytrzymaj"></div>
   <div id="faceBar"><button id="faceFeed" aria-label="nakarm">🐟</button><button id="faceGame" aria-label="Baba Jaga patrzy">🙈</button><button id="faceBack" aria-label="Baba Jaga tyłem">🔄</button><button id="faceDance" aria-label="taniec-stop">🎵</button><button id="faceStop" aria-label="koniec zabawy">✖️</button></div>
   <div id="faceHint">wyjście: przytrzymaj lewy górny róg · albo powiedz „pokaż ekran”</div>
@@ -322,6 +324,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.9.3"></script>
+<script type="module" src="js/app.js?v=0.9.4"></script>
 </body>
 </html>

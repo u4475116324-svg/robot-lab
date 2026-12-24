@@ -1,21 +1,21 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.3";
-import { GridMap } from "./map.js?v=0.9.3";
-import { TurnModel } from "./turn.js?v=0.9.3";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.3";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.3";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.3";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.9.3";
-import { StallGuard } from "./stall.js?v=0.9.3";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.9.3";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.9.4";
+import { GridMap } from "./map.js?v=0.9.4";
+import { TurnModel } from "./turn.js?v=0.9.4";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.9.4";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.9.4";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.9.4";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.9.4";
+import { StallGuard } from "./stall.js?v=0.9.4";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.9.4";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.9.3";
+const VERSION = "0.9.4";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -1267,7 +1267,17 @@ $("#btnVoice").onclick = toggleVoice; updateVoiceBtn();
 $("#btnFace").onclick = () => showFace(true);
 $("#btnRemember").onclick = () => { const n = prompt("Nazwa miejsca (np. kuchnia, kryjówka):"); if (n) doCommand("remember", n); };
 $("#btnMindLoad").onclick = async () => { if (await ensureMind()) say("Mój mądry tryb jest gotowy."); };
-$("#ver").textContent = "v" + VERSION;
+$("#ver").textContent = $("#faceVer").textContent = "v" + VERSION;
+// GitHub Pages pozwala przeglądarce trzymać starą stronę do 10 minut: zapytaj serwer o wersję i wczytaj nową od razu (tylko gdy nic nie działa)
+async function checkVersion() {
+  try {
+    const t = await (await fetch("robot.html?t=" + Date.now(), { cache: "no-store" })).text(), v = (t.match(/app\.js\?v=([\d.]+)/) || [])[1];
+    if (!v || v === VERSION || running || arRunning || $("#btnStart").disabled) return;
+    if (new URLSearchParams(location.search).get("v") === v) { $("#ver").textContent = `v${VERSION} (na serwerze jest już ${v} – odśwież za chwilę)`; return; }   // już próbowałem: nie odświeżaj w kółko
+    location.replace("robot.html?v=" + v);
+  } catch {}
+}
+checkVersion(); document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
 loadVoice(); startSensors();
 loadManifest().then(bindSettings).catch((e) => showErr("manifest: " + e.message));
 arSupported().then((ok) => { arOk = ok; $("#btnStartAr").disabled = !ok; $("#btnHandMap").disabled = !ok; $("#btnStartPlay").disabled = !ok; if (!ok) $("#btnStartAr").title = "brak ARCore w tej przeglądarce"; });
