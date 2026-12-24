@@ -99,6 +99,8 @@
   #catBody, #catTrunk, #catArms { display: none; } #face.body #catBody, #face.body #catTrunk, #face.body #catArms { display: inline; }
   #face.body svg { width: min(94vw, 58vh); margin-top: 9vh; max-height: 66vh; } #face .tail { transform-box: fill-box; transform-origin: 0% 90%; animation: wag 1.6s ease-in-out infinite; }
   @keyframes wag { 50% { transform: rotate(-14deg); } }
+  #poseSee[hidden] { display: none; } #poseSee { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none; }
+  #poseCam { width: min(29vw, 20vh); border-radius: 10px; border: 2px solid #2a3544; } #poseInfo { width: 30vw; display: flex; flex-direction: column; align-items: center; text-align: center; color: #ffd479; font: 600 15px/1.2 sans-serif; } #poseIcon { font-size: 46px; line-height: 1.2; } #poseInfo.good { color: #3ddc84; font-size: 20px; }
   #faceStars { position: absolute; bottom: 17%; left: 0; right: 0; text-align: center; font-size: 20px; pointer-events: none; }
   #faceVer { position: absolute; top: 14px; left: 14px; color: #44525f; font: 12px sans-serif; pointer-events: none; }
   #faceStat { position: absolute; top: 12px; right: 12px; max-width: 62vw; display: flex; flex-direction: column; align-items: flex-end; color: #8ba0b8; font: 600 14px/1.25 sans-serif; text-align: right; pointer-events: none; }
@@ -162,6 +164,7 @@
   <div id="faceStat"><span id="faceIcon"></span><span id="faceStatText"></span></div>
   <div id="faceMsg"></div>
   <div id="faceStars"></div>
+  <div id="poseSee" hidden><canvas id="poseCam" width="180" height="240"></canvas><div id="poseInfo"><span id="poseIcon"></span><span id="poseText"></span></div></div>
   <div id="faceVer"></div>
   <div id="faceExit" aria-label="wyjście: przytrzymaj"></div>
   <div id="faceBar"><button id="faceFeed" aria-label="nakarm">🐟</button><button id="faceGame" aria-label="Baba Jaga patrzy">🙈</button><button id="faceBack" aria-label="Baba Jaga tyłem">🔄</button><button id="faceDance" aria-label="taniec-stop">🎵</button><button id="facePose" aria-label="Kotek mówi">🙌</button><button id="faceStop" aria-label="koniec zabawy">✖️</button></div>
@@ -182,6 +185,7 @@
     <div class="live"><video id="cam" playsinline muted></video><canvas id="ov"></canvas></div>
     <canvas id="radar" width="300" height="200"></canvas>
   </div>
+  <div id="poseState" class="dim"></div>
   <div class="views aronly" style="grid-template-columns:1.6fr 1fr">
     <canvas id="map" width="320" height="320"></canvas>
     <canvas id="thumb" width="240" height="320"></canvas>
@@ -238,7 +242,6 @@
     <button id="btnSaveMap" class="aronly">💾 Zapisz mapę mieszkania</button>
     <button id="btnUndoMap" class="aronly">↶ Cofnij mapę (~10 s)</button>
   </div>
-  <div id="poseState" class="dim"></div>
   <div id="mindState"></div>
   <div class="dim" style="margin-top:6px">Głosem: „chodź” (przyjeżdża i idzie za Tobą, aż powiesz „stop”), „szukaj mnie”, „goń kota”, „chowaj się”, „zwiedzaj”, „co widzisz?”, „stop”, „cześć”, „jakie znasz zabawy?”, „w co się bawimy?” (losuje),
     <b>„to jest kuchnia”</b> (zapamiętuje miejsce), <b>„jedź do kuchni”</b>, „wracaj do bazy”, „gdzie jesteś?”, „jedź prosto”, „w lewo”, „w prawo”, „obróć się”.
@@ -300,6 +303,7 @@
       <label>Prędkość obrotów (% mocy, domyślnie 40) <input type="number" id="set-turnSpeed" step="5" min="15" max="100"></label>
       <p class="dim" style="margin:0">Program na Pico i tak podbija małe wartości (MIN_START), żeby silniki ruszały, a nie tylko buczały.</p>
       <label>Szybkość obrotu robota w miejscu przy domyślnych 40% (°/s) – używana, gdy brak czujnika obrotu <input type="number" id="set-turnRateDps" step="5" min="20" max="400"></label>
+      <label class="chk"><input type="checkbox" id="set-poseOnFace"> „Kotek mówi”: pokazuj podgląd póz także na mordce</label>
       <label class="chk"><input type="checkbox" id="set-needName"> słuchanie ciągłe: komenda tylko z imieniem, np. „Robik, szukaj mnie” (gdy w domu rozmawiają inni; „stop” działa zawsze)</label>
       <label>Słuchanie ciągłe: maks. słów w komendzie <input type="number" id="set-maxWords" step="1" min="2" max="12"></label>
     </div>
@@ -338,6 +342,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.10.1"></script>
+<script type="module" src="js/app.js?v=0.10.2"></script>
 </body>
 </html>

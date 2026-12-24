@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { poses, bodyFor, BODY, KotekMowi, MOVES } from "../js/pose.js"; import { parseCommand } from "../js/brain.js";
+import { poses, fits, bodyFor, BODY, KotekMowi, MOVES } from "../js/pose.js"; import { parseCommand } from "../js/brain.js";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 let sd = 7; const rnd = () => (sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 // człowiek przodem: jego lewa strona jest w obrazie po prawej; ręka = [łokieć, dłoń] względem barku (w długościach tułowia, x na zewnątrz)
@@ -16,4 +16,7 @@ t("nikogo nie widać: prosi o odsunięcie się i kończy, nie gra w nieskończon
 t("głosem: kotek mówi", () => { for (const w of ["kotek mówi", "zagrajmy w kotek mówi", "robot zagrajmy w kotek mówi"]) assert.equal((parseCommand(w) || {}).intent, "kotekmowi", w); });
 t("kotek pokazuje to, o co prosi: jego własne ciało daje właściwą pozę", () => { const m = ([x, y]) => [300 - x, y]; for (const p of ["down", ...Object.keys(MOVES).filter((x) => x !== "head")]) {   // „na głowie” kotek ma większą głowę niż człowiek, więc miara człowieka tu nie pasuje
     const b = bodyFor(p), k = Array.from({ length: 17 }, () => [0, 0, 0]), set = (i, q, u = 1) => { k[i] = [q[0], q[1] + u * b.dy, 1]; }; set(0, [150, 125]); set(5, m(BODY.shoulder)); set(6, BODY.shoulder); set(7, b.r.e, 0); set(8, b.l.e, 0); set(9, b.r.h, 0); set(10, b.l.h, 0); set(11, m(BODY.hip)); set(12, BODY.hip); set(13, m(b.knee), 0); set(14, b.knee, 0); assert.equal([...poses(k).set].join() || "down", p, p); } });
+t("zamówiona poza zrobiona niedbale też się liczy, a zwykłe stanie i inne pozy – nie", () => { const mk = (p) => (p === "squat" ? man("down", "down", { squat: true, j: 0.12 }) : p === "one" ? man("up", "down", { j: 0.12 }) : man(p, p, { j: 0.12 })), all = Object.keys(MOVES); for (let i = 0; i < 60; i++) { for (const m of all) { assert.ok(fits(mk(m), m), m); assert.ok(!fits(mk("down"), m), "stanie jako " + m); } for (const [a, m] of [["up", "side"], ["side", "up"], ["side", "head"], ["hip", "up"], ["up", "one"], ["side", "one"], ["head", "side"], ["hip", "side"], ["head", "hip"]]) assert.ok(!fits(mk(a), m), a + " jako " + m); }
+  const lazy = man("up", "up"); lazy[9][1] = lazy[10][1] = 250 - 58; assert.ok(!poses(lazy).set.has("up") && fits(lazy, "up"), "ręce ledwo nad głową"); });
+t("dorosły stojący w tle nie blokuje gwiazdki", () => { const g = new KotekMowi({ rnd, now: 0 }); g.set("ask", 0, 1e9); g.move = "up"; g.trick = false; g.heardT = 1; for (let T = 500; T < 1500; T += 200) g.persons([man("up", "up"), man("down", "down")], T); assert.equal(g.stars, 1); });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

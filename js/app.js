@@ -1,22 +1,22 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.10.1";
-import { GridMap } from "./map.js?v=0.10.1";
-import { TurnModel } from "./turn.js?v=0.10.1";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.10.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.10.1";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.10.1";
-import { KotekMowi, bodyFor, BODY, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.10.1";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.10.1";
-import { StallGuard } from "./stall.js?v=0.10.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.10.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.10.2";
+import { GridMap } from "./map.js?v=0.10.2";
+import { TurnModel } from "./turn.js?v=0.10.2";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.10.2";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.10.2";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.10.2";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.10.2";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.10.2";
+import { StallGuard } from "./stall.js?v=0.10.2";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.10.2";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.10.1";
+const VERSION = "0.10.2";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -38,7 +38,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: true, maxWords: 5, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 17, camFwdCm: 6, stallGuard: true, goUnder: false, logDepth: false,
+  arDepthModel: true, maxWords: 5, poseOnFace: false, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 17, camFwdCm: 6, stallGuard: true, goUnder: false, logDepth: false,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -59,7 +59,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["camFwdCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["poseOnFace", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["camFwdCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -605,7 +605,7 @@ async function startCameraMode() {
       if (!mind.busy) {
         if (wantPose !== !!poseNet) await swapModels();
         const r = await (poseNet ? poseNet.predict(bmp, { conf: 0.4 }) : detect(det, bmp));
-        if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), p: lastPeople.map((k) => [...poses(k).set].join("+")) }); } }
+        if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), want: game.phase === "ask" ? game.move : null, ok: game.phase === "ask" ? lastPeople.map((k) => doesPose(k, game.move)) : null, p: lastPeople.map((k) => [...poses(k).set].join("+")), ...(cycle % 15 === 0 ? { k: lastPeople.slice(0, 2).map((k) => k.map((q) => [Math.round(q[0]), Math.round(q[1]), +q[2].toFixed(1)])) } : {}) }); } }
         detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
         lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab;
         if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !pet.asleep) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
@@ -802,7 +802,7 @@ function setMood(mood, ms) {
 let faceOn = false, faceLook = 0, faceLookT = 0, blinkTimer = null;
 function showFace(on) {
   faceOn = on; $("#face").hidden = !on; document.documentElement.classList.toggle("face", on);
-  if (!on) { if (game) finishGame(0); sleeping = false; pet.wake(performance.now()); setMood(null, 0); $("#faceMsg").textContent = ""; }
+  if (!on) { sleeping = false; pet.wake(performance.now()); setMood(null, 0); $("#faceMsg").textContent = ""; }
   log("face", { on });
   if (on) {
     navigator.wakeLock?.request("screen").then((w) => { if (!wakeLock) wakeLock = w; }).catch(() => {});
@@ -890,15 +890,34 @@ function setBody(name) {
 function showBody(on) { $("#face").classList.toggle("body", on); $("#faceSvg").setAttribute("viewBox", on ? "-6 -14 312 396" : "0 -10 300 230"); if (on) { bodyNow = null; setBody("down"); } else { danceBody(false); cancelAnimationFrame(bodyRaf); $("#catUp").removeAttribute("transform"); } }
 // taniec: co pół sekundy inna poza; gdy muzyka cichnie, kotek zastyga razem z dziećmi
 function danceBody(on) { clearInterval(danceT); if (!on || !$("#face").classList.contains("body")) return; let i = 0; const D = ["up", "side", "hip", "one", "head", "squat"]; const f = () => { let n; do n = Math.floor(Math.random() * D.length); while (n === i); i = n; setBody(D[i]); }; f(); danceT = setInterval(f, 520); }
+// „tak Was widzę”: mały podgląd w rogu mordki – obraz jak w lustrze, szkielety i rozpoznana poza
+const poseName = (k) => { const q = poses(k), n = [...q.set]; return n.length ? { icon: POSES[n[0]].icon, text: n.map((x) => POSES[x].name).join(" + ") } : q.arms ? { icon: "🧍", text: "zwykle stoi" } : { icon: "👐", text: "nie widzę rąk – odsuń się" }; };
+function showSeen() {
+  const on = settings.poseOnFace && !!poseNet && !!game && !!game.persons, box = $("#poseSee"); if (box.hidden === on) box.hidden = !on; if (!on || !video.videoWidth) return;
+  const c = $("#poseCam"), x = c.getContext("2d"), W = c.width, H = c.height; x.save(); x.translate(W, 0); x.scale(-1, 1); x.globalAlpha = 0.55; x.drawImage(video, 0, 0, W, H); x.globalAlpha = 1; x.lineCap = "round"; x.lineWidth = 5;
+  const ask = game.phase === "ask" && game.heardT; for (const k of lastPeople) { x.strokeStyle = ask && doesPose(k, game.move) ? "#3ddc84" : "#ffd479"; x.beginPath(); for (const [a, b] of SKELETON) if (k[a][2] > 0.3 && k[b][2] > 0.3) { x.moveTo(k[a][0] / srcW * W, k[a][1] / srcH * H); x.lineTo(k[b][0] / srcW * W, k[b][1] / srcH * H); } x.stroke(); } x.restore();
+  const big = [...lastPeople].sort((a, b) => Math.abs(b[5][0] - b[6][0]) - Math.abs(a[5][0] - a[6][0]))[0], n = big ? poseName(big) : { icon: "🔍", text: "nikogo nie widzę" }, good = ask && big && doesPose(big, game.move);
+  $("#poseIcon").textContent = good ? POSES[game.move].icon : n.icon; $("#poseText").textContent = good ? "tak!" : n.text; $("#poseInfo").classList.toggle("good", !!good);
+}
+// główny ekran: w miejscu mapki głębi szkielet, duża ikona rozpoznanej pozy, a w grze także zamówiona i wynik
+function drawPosePanel(x, W, H) {
+  x.fillStyle = "#0b0f14"; x.fillRect(0, 0, W, H); const u = H / srcH, w = srcW * u, ask = game && game.persons && game.phase === "ask", big = [...lastPeople].sort((a, b) => Math.abs(b[5][0] - b[6][0]) - Math.abs(a[5][0] - a[6][0]))[0];
+  x.save(); x.lineWidth = 4; x.lineCap = "round";
+  for (const k of lastPeople) { x.strokeStyle = ask && doesPose(k, game.move) ? "#3ddc84" : "#ffd479"; x.beginPath(); for (const [a, b] of SKELETON) if (k[a][2] > 0.3 && k[b][2] > 0.3) { x.moveTo(k[a][0] * u, k[a][1] * u); x.lineTo(k[b][0] * u, k[b][1] * u); } x.stroke(); }
+  x.restore(); x.textAlign = "center"; const cx = w + (W - w) / 2, n = big ? poseName(big) : { icon: "🔍", text: "nikogo" }, line = (t, y, size, col) => { x.fillStyle = col; x.font = `${size}px system-ui`; x.fillText(t, cx, y, W - w - 6); };
+  line(ask ? "widzę" : "rozpoznaję", 18, 13, "#8ba0b8"); line(n.icon, 66, 42, "#fff"); line(n.text, 86, 13, "#ffd479");
+  if (ask) { line(game.trick ? "podstęp – nie robić" : "ma być", 112, 13, "#8ba0b8"); line(POSES[game.move].icon, 160, 42, "#fff"); const ok = big && doesPose(big, game.move); line(ok ? "ZALICZONE" : "jeszcze nie", 184, 15, ok ? "#3ddc84" : "#ff8a80"); }
+  x.textAlign = "start";
+}
 async function startGame(kind = "babajaga") {
   if (game) return; if (arRunning || handMode) return say("Bawię się bez AR. Naciśnij Stop i zacznij od nowa.");
   brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); if (!faceOn) showFace(true);
-  if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!faceOn || (!running && i > 5 && !$("#btnStart").disabled)) return; } await sleep(1200); }
+  if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!running && i > 5 && !$("#btnStart").disabled) return; } await sleep(1200); }
   if (game || !running) return;
   if (kind === "babajagaback" && !canTurn()) { kind = "babajaga"; log("game", { ev: "no-motors" }); }   // bez silników albo żyroskopu nie ma jak się odwrócić
   if (kind === "kotekmowi") {
     $("#faceMsg").textContent = "Chwileczkę, przygotowuję zabawę…"; poseTest = false;
-    if (!(await usePose()) || game || !faceOn) { const bad = !!poseErr; if (!game) wantPose = false; $("#faceMsg").textContent = ""; if (bad) say("Nie udało się wczytać tej zabawy."); return; }
+    if (!(await usePose()) || game) { const bad = !!poseErr; if (!game) wantPose = false; $("#faceMsg").textContent = ""; if (bad) say("Nie udało się wczytać tej zabawy."); return; }
   }
   lastGame = kind; gameHome = sensors.yaw; game = new ({ kotekmowi: KotekMowi, dancestop: DanceStop, babajagaback: BabaBack }[kind] || BabaJaga)({ now: performance.now(), voice: settings.voice && "speechSynthesis" in window }); log("game", { ev: "start", kind }); $("#face").classList.add("playing"); showBody(kind === "kotekmowi" || kind === "dancestop"); react(game.take());
 }
@@ -914,7 +933,7 @@ function gameFrame(now) {
   if (game.phase === "caught") log("game", { ev: "caught", round: game.round, ...game.last });
 }
 setInterval(() => {   // tempo zabaw: gra 10 razy na sekundę, kotek raz na sekundę
-  const now = performance.now(); playTimer++; if (faceOn) showStatus(now);
+  const now = performance.now(); playTimer++; if (faceOn) { showStatus(now); showSeen(); }
   if (game) { const ph = game.phase; if (ph === "look") gameFrame(now); react(game.tick(now, { speaking: !!talking, turning: brain.state === "turnTo" })); if (game && game.phase !== ph && game.phase !== "caught") log("game", { ev: game.phase, round: game.round }); return; }
   if (faceOn && running && !pet.asleep && !talking && serialWriter && sensors.source !== "brak" && brain.state === "idle") {   // mordka: gdy człowiek wychodzi z kadru, obróć się za nim (w miejscu)
     const q = now - camDetAt < 1200 ? lastDets.filter((d) => d.cls === CLS.person && d.h > 0.25).sort((a, b) => b.h - a.h)[0] || null : null, deg = gaze.step(now, q, brain.cfg.hfovDeg / 2);
@@ -1240,13 +1259,15 @@ function drawLoop() {
       ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
       ctx.fillText(`${b.cls === CLS.person ? "człowiek" : furn ? furn : "kot"}${b.id != null ? " #" + b.id : ""} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6));
     }
-    if (poseTest) {   // test póz: szkielet, nazwa pozy i czas modelu na podglądzie
+    if (poseTest || poseNet) {   // test póz i „Kotek mówi”: szkielet, nazwa pozy i czas modelu na podglądzie
       ctx.strokeStyle = ctx.fillStyle = "#ffd479";
       for (const k of lastPeople) { ctx.beginPath(); for (const [a, b] of SKELETON) if (k[a][2] > 0.4 && k[b][2] > 0.4) { ctx.moveTo(k[a][0] * sx, k[a][1] * sy); ctx.lineTo(k[b][0] * sx, k[b][1] * sy); } ctx.stroke(); }
       const names = lastPeople.map((k) => { const q = poses(k), n = [...q.set].map((x) => POSES[x].name).join(" + "); return n || (q.arms ? "zwykle stoi" : "nie widzę rąk"); });
       names.forEach((n, i) => { const k = lastPeople[i]; ctx.fillText(n, Math.max(4, Math.min(k[5][0], k[6][0]) * sx - 20), Math.max(20, k[0][1] * sy - 40)); });
-      $("#poseState").textContent = poseNet ? `model pozy ${Math.round(poseMs)} ms · ${names.length ? names.join(" | ") : "nikogo nie widzę"}` : "wczytuję model pozy…";
+      const ask = game && game.persons ? (game.phase === "ask" ? `${game.trick ? "PODSTĘP (nie robić)" : "polecenie"}: ${POSES[game.move].name}${game.heardT ? "" : " (jeszcze mówi)"} · ` : "przerwa · ") : "";
+      $("#poseState").textContent = poseNet ? `${ask}model pozy ${Math.round(poseMs)} ms · ${names.length ? names.join(" | ") : "nikogo nie widzę"}` : "wczytuję model pozy…";
     }
+    if (poseNet) { drawPosePanel(rc, radar.width, radar.height); requestAnimationFrame(step); return; }   // głębi teraz nie ma: zamiast niej szkielet i rozpoznana poza
     drawRadar(rc, radar.width, radar.height); requestAnimationFrame(step);
   };
   requestAnimationFrame(step);

@@ -24,6 +24,21 @@ export function poses(k) {
   return { set: out, arms: a != null && b != null, legs: hip != null && kn != null };
 }
 
+// Czy osoba robi konkretną, zamówioną pozę: łagodniej niż przy zgadywaniu, bo wiemy, czego szukać (dzieci robią pozy niedbale, a punkty drżą).
+export function fits(k, move) {
+  if (poses(k).set.has(move)) return true;
+  const q = (n) => (k[P[n]] && k[P[n]][2] >= 0.25 ? k[P[n]] : null), sl = q("sl"), sr = q("sr"); if (!sl || !sr) return false;
+  const S = [(sl[0] + sr[0]) / 2, (sl[1] + sr[1]) / 2], hl = q("hl"), hr = q("hr"), hy = hl && hr ? (hl[1] + hr[1]) / 2 : (hl || hr || [0, 0])[1], w = Math.abs(sl[0] - sr[0]), T = Math.max(hy ? hy - S[1] : 0, w * 1.15, 1), nose = q("nose"), ny = nose ? nose[1] : S[1] - 0.45 * T, nx = nose ? nose[0] : S[0], right = sl[0] >= sr[0] ? 1 : -1;
+  const arm = (s, side) => { const W = q("w" + s), E = q("e" + s), sh = s === "l" ? sl : sr, H = q("h" + s); return {
+    up: W ? W[1] < ny - 0.05 * T && (!E || W[1] < E[1]) : !!E && E[1] < sh[1] - 0.1 * T, low: W ? W[1] > S[1] - 0.05 * T : !E || E[1] > sh[1],
+    side: !!W && (W[0] - sh[0]) * side > 0.45 * T && Math.abs(W[1] - sh[1]) < 0.6 * T, head: !!W && Math.hypot(W[0] - nx, W[1] - ny + 0.15 * T) < 0.8 * T && W[1] < S[1] - 0.05 * T && (!E || (E[0] - sh[0]) * side > 0),
+    hip: !!W && !!E && W[1] > S[1] + 0.35 * T && (E[0] - W[0]) * side > 0.05 * T && (E[0] - sh[0]) * side > 0.1 * T && (!H || Math.hypot(W[0] - H[0], W[1] - H[1]) < 0.65 * T) }; };
+  const a = arm("l", right), b = arm("r", -right);
+  if (move === "one") return (a.up && b.low) || (b.up && a.low);
+  if (move === "squat") { const kl = q("kl"), kr = q("kr"); return !!hy && !!(kl || kr) && (kl && kr ? (kl[1] + kr[1]) / 2 : (kl || kr)[1]) - hy < 0.62 * T; }
+  return a[move] && b[move];
+}
+
 export const MOVES = {
   up:    { say: "ręce do góry", icon: "🙌", name: "ręce w górze" },
   one:   { say: "jedna ręka do góry", icon: "🙋", name: "jedna ręka w górze" },
@@ -58,9 +73,10 @@ export class KotekMowi {
   persons(list, now) {
     this.people = list.map(poses); const see = this.people.filter((p) => p.arms); if (see.length) this.seenT = now;
     if (this.over || this.phase !== "ask" || !this.heardT || now - this.heardT < 350) return;   // dopiero gdy polecenie wybrzmiało
-    const m = this.move, does = see.filter((p) => p.set.has(m)).length;
+    const m = this.move, does = list.filter((k, i) => this.people[i].arms || m === "squat" ? (this.trick ? this.people[i].set.has(m) : fits(k, m)) : fits(k, m) && !this.trick).length; this.does = does;
     if (this.trick) { if (does) this.hits++; else this.hits = 0; if (this.hits >= 2) this.note(now, { mood: "surprised", sound: "giggle", say: pick(["Mam was! Nie powiedziałem: kotek mówi!", "Ha! Nabrałem was!"], this.rnd) }); return; }
-    if (see.length && does === see.length) this.hits++; else if (!does) this.hits = 0;
+    if (does && does >= see.length / 2) this.hits++;   // wystarczy połowa osób: ktoś dorosły w tle nie psuje zabawy
+    else if (!does) this.hits = 0;
     if (this.hits >= 2) { this.stars++; this.note(now, { mood: "love", sound: "ding", star: true, say: pick(["Brawo!", "Super!", "Świetnie!"], this.rnd) }); }
   }
   note(now, r) { this.set("note", now, 2600); this.out.push({ pose: r.star ? "up" : "down", ms: 2400, ...r }); }
