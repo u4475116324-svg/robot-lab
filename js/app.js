@@ -1,20 +1,20 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.6";
-import { GridMap } from "./map.js?v=0.8.6";
-import { TurnModel } from "./turn.js?v=0.8.6";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.8.6";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.6";
-import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.6";
-import { StallGuard } from "./stall.js?v=0.8.6";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.8.6";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.8.7";
+import { GridMap } from "./map.js?v=0.8.7";
+import { TurnModel } from "./turn.js?v=0.8.7";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.8.7";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.8.7";
+import { meow, chirp, purr, growl, beep, unlockAudio } from "./sounds.js?v=0.8.7";
+import { StallGuard } from "./stall.js?v=0.8.7";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.8.7";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.8.6";
+const VERSION = "0.8.7";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -270,13 +270,20 @@ function cue(move, state, detail) {
 
 /* ---------- rozpoznawanie mowy ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false, continuous = false;
+let rec = null, listening = false, continuous = false, stopHeardAt = -1e9;
 function startListening(cont = false) {
   if (!SR) { say("Nie mam rozpoznawania mowy w tej przeglądarce."); return; }
   continuous = cont; if (listening) return;
-  rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = false; rec.continuous = cont; rec.maxAlternatives = 3;
+  rec = new SR(); rec.lang = "pl-PL"; rec.interimResults = true; rec.continuous = cont; rec.maxAlternatives = 3;
   rec.onresult = (e) => {
     const res = e.results[e.results.length - 1];
+    // „stop” działa od razu, w połowie zdania – nie czeka, aż rozpoznawanie uzna wypowiedź za skończoną (przy pracujących silnikach trwa to sekundy)
+    if (!res.isFinal) {
+      const busy = brain.state !== "idle" && brain.state !== "hidden"; if (!busy) return;
+      for (let i = 0; i < res.length; i++) { const c = parseCommand(res[i].transcript); if (c && c.intent === "stop") { stopHeardAt = performance.now(); log("heard", { text: res[i].transcript, intent: "stop", interim: true }); $("#heard").textContent = `„${res[i].transcript}” → stop`; doCommand("stop"); return; } }
+      return;
+    }
+    if (performance.now() - stopHeardAt < 2500 && [...res].some((r) => (parseCommand(r.transcript) || {}).intent === "stop")) return;   // to samo „stop”, już wykonane
     const names = [settings.robotName || ""].filter(Boolean);
     const alts = []; for (let i = 0; i < res.length; i++) alts.push(res[i].transcript);
     // komenda: reguły na wszystkich wersjach z rozpoznawania, dopiero potem porównanie „na ucho”
@@ -291,7 +298,10 @@ function startListening(cont = false) {
     // słuchanie ciągłe przy innych domownikach: komenda tylko z imieniem („Robik, szukaj mnie”) – stop zawsze
     if (continuous && settings.needName && !isStop && !addressed) {
       $("#heard").textContent = `„${heard}” (bez imienia – nie do mnie)`;
-      log("heard-ignored", { text: heard, why: "no-name", alts }); return;
+      log("heard-ignored", { text: heard, why: "no-name", alts });
+      // w czasie jazdy silniki zagłuszają mowę i z „stop” wychodzi np. „zamieć”: na krótkie, niezrozumiałe słowo robot przystaje i nasłuchuje
+      if (!cmd && heard.trim().split(/\s+/).length <= 2 && brain.state !== "idle" && brain.state !== "hidden") { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }
+      return;
     }
     // w trybie ciągłym rozmowa w pokoju nie może sterować robotem: tylko krótkie komendy (stop – zawsze)
     const words = heard.trim().split(/\s+/).length - (addressed ? 1 : 0);
@@ -302,9 +312,11 @@ function startListening(cont = false) {
     $("#heard").textContent = `„${heard}”` + (cmd ? ` → ${cmd.intent}${cmd.arg ? " (" + cmd.arg + ")" : ""}${cmd.fuzzy ? ` (zrozumiałem jako „${cmd.fuzzy}”)` : ""}` : " (nie rozumiem)");
     log("heard", { text: heard, intent: cmd && cmd.intent, arg: cmd && cmd.arg, fuzzy: cmd && cmd.fuzzy, alts, conf: +(res[0].confidence || 0).toFixed(2) });
     if (cmd) doCommand(cmd.intent, cmd.arg);
+    else if (brain.state !== "idle" && brain.state !== "hidden" && brain.state !== "trick") { brain.hushT = performance.now() + 2500; sendMotors("stop"); log("hush", { text: heard }); }   // w trakcie zadania: nie rozumiem = przystań i posłuchaj, nie przerywaj zadania miauczeniem
     else if (!continuous || addressed) reactConfused(nName ? nHeard.trim() === nName || /^(robot|kotek|kici\S*)$/.test(nHeard.trim()) : false);
   };
   rec.onerror = (e) => { if (e.error !== "no-speech" && e.error !== "aborted") log("sr-error", { err: e.error }); };
+  rec.onspeechstart = () => { if (brain.state !== "idle" && brain.state !== "hidden") log("speech", { state: brain.state }); };
   rec.onend = () => { listening = false; updateMicUi(); if (continuous) setTimeout(() => startListening(true), 250); };
   try { rec.start(); listening = true; } catch (e) { log("sr-error", { err: e.message }); }
   updateMicUi();
@@ -1155,6 +1167,11 @@ $("#btnUndoMap").onclick = () => {
   saveMap(); log("map-undo", {}); say("Cofnąłem mapę o kilka sekund.");
 };
 document.addEventListener("pointerdown", unlockAudio, { once: true });
+// dotknięcie ekranu gdziekolwiek poza przyciskami zatrzymuje robota (także na mordce i w AR) – działa zawsze, nawet gdy nie słyszy
+document.addEventListener("click", (e) => {
+  if (brain.state === "idle" || brain.state === "hidden" || (e.target.closest && e.target.closest("button,a,input,select,textarea,label,summary"))) return;
+  log("tap-stop", { state: brain.state }); doCommand("stop");
+}, true);
 $("#btnVoice").onclick = toggleVoice; updateVoiceBtn();
 $("#btnFace").onclick = () => showFace(true);
 $("#face").addEventListener("dblclick", () => showFace(false));

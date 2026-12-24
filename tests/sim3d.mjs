@@ -38,7 +38,7 @@ export class World {
   }
   person() { const s = this.seeker; return box(s.x - 0.22, s.x + 0.22, s.z - 0.15, s.z + 0.15, 0, 1.75, "człowiek"); }
   frame() {   // obraz głębi (RGBA, jak z modelu) + zakres
-    const { W, H } = this, r = this.cam, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 1.3 || this.rnd() < 0.25))), this.person()], d = new Float32Array(W * H);
+    const { W, H } = this, r = this.cam, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = H / 2 / Math.tan(32.5 * D2R), real = this.real, all = [...this.boxes.filter((b) => b.name !== "szyba" && !(real && b.name === "noga" && (Math.hypot((b.x0 + b.x1) / 2 - r.x, (b.z0 + b.z1) / 2 - r.z) > 1.3 || this.rnd() < 0.25))), this.person()], d = new Float32Array(W * H);
     const scale = real ? 1 : this.scale, fb = 0.15 * Math.exp(0.4 * Math.sin(2 * y + this.phase) + 0.2 * (this.rnd() - 0.5)), fa = fb * Math.exp(0.9 * Math.sin(1.3 * y + 2.1 * this.phase) + 0.2 * (this.rnd() - 0.5)), noise = real ? this.noise * 0.4 : this.noise; this.lastScale = scale; this.lastFit = real ? { a: fa, b: fb } : { a: 0, b: scale };
     const fx = -Math.sin(y), fz = -Math.cos(y), sx = Math.cos(y), sz = -Math.sin(y), n1 = this.rnd() * 6, n2 = this.rnd() * 6, g = 1 + (this.rnd() - 0.5) * noise;
     for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
@@ -55,7 +55,7 @@ export class World {
   }
   // mały szary obraz 48×64 z kamery: jasność ścian i mebli, słaby wzór na powierzchniach, szum matrycy, pływająca ekspozycja
   image(pxNoise = 2) {
-    const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes, this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
+    const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes.filter((b) => b.name !== "szyba"), this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
     for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
       let s = 0; for (const [a, b] of [[0.25, 0.25], [0.75, 0.75]]) {
         const X = (u + a - w / 2) / f, Y = (v + b - h / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th), dx = -Math.sin(y) * F + Math.cos(y) * X, dz = -Math.cos(y) * F - Math.sin(y) * X;

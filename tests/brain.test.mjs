@@ -519,5 +519,8 @@ t("szybko obracający się robot (jak w logu: ~170°/s) i opóźniona detekcja: 
   assert.ok(d < 0.8, "dojechał blisko: " + d.toFixed(2));
 });
 t("komendy zwiedzania", () => { for (const q of ["zwiedzaj mieszkanie", "robot eksploruj", "zrób mapę", "poznaj mieszkanie"]) assert.equal(parseIntent(q), "explore", q); assert.equal(parseIntent("rozejrzyj się"), "look"); assert.equal(parseIntent("szukaj mnie"), "find"); });
+t("stop: także „stój”, „stań”, „przestań”, „poczekaj” i w połowie zdania", () => { for (const w of ["stop", " robot stop", "Stój!", "stań", "przestań", "poczekaj", "robot stop natychmiast"]) assert.equal((parseCommand(w) || {}).intent, "stop", w); assert.notEqual((parseCommand("stolik") || {}).intent, "stop"); });
+t("nasłuch: po niezrozumiałym słowie robot na chwilę staje i jedzie dalej", () => { const b = new Brain({}); b.command("spin", 0, 0); b.hushT = 3000; assert.equal(b.update({ dets: [], scan: null, yaw: 0 }, 1000).move, "stop"); assert.notEqual(b.state, "idle"); });
+t("człowiek tuż przed robotem: żaden ruch do przodu nie przechodzi", () => { const b = new Brain({}); b.command("forward", 0, 0); const P = { cls: CLS.person, cx: 0.1, h: 0.95, bot: 1, id: 1 }; assert.equal(b.update({ dets: [P], scan: null, yaw: 0 }, 100).move, "stop"); assert.notEqual(b.update({ dets: [{ ...P, bot: 0.7, h: 0.45 }], scan: null, yaw: 0 }, 200).move, "stop"); });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK");
 process.exit(fails ? 1 : 0);
