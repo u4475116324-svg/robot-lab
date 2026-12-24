@@ -97,7 +97,7 @@
   #face.mood-closed .dot { display: none; } #face.mood-closed .line { display: inline; }
   #face .limb { fill: #000; stroke: #e9f3ff; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; } #face #arm-l, #face #arm-r, #face #leg-l, #face #leg-r, #face .tail { fill: none; } #face .paw { fill: #e9f3ff; }
   #catBody, #catTrunk, #catArms { display: none; } #face.body #catBody, #face.body #catTrunk, #face.body #catArms { display: inline; }
-  #face.body svg { width: min(94vw, 58vh); margin-top: 9vh; max-height: 66vh; } #face .tail { transform-box: fill-box; transform-origin: 0% 90%; animation: wag 1.6s ease-in-out infinite; }
+  #face.body svg { width: min(94vw, 58vh); margin-top: 9vh; max-height: 66vh; } #face .tail { transform-box: fill-box; transform-origin: 0% 90%; animation: wag 1.6s steps(8) infinite; }
   @keyframes wag { 50% { transform: rotate(-14deg); } }
   #poseSee[hidden] { display: none; } #poseSee { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none; }
   #poseCam { width: min(29vw, 20vh); border-radius: 10px; border: 2px solid #2a3544; } #poseInfo { width: 30vw; display: flex; flex-direction: column; align-items: center; text-align: center; color: #ffd479; font: 600 15px/1.2 sans-serif; } #poseIcon { font-size: 46px; line-height: 1.2; } #poseInfo.good { color: #3ddc84; font-size: 20px; }
@@ -342,6 +342,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.10.2"></script>
+<script type="module" src="js/app.js?v=0.10.3"></script>
 </body>
 </html>

@@ -194,3 +194,11 @@ export function statusIcon({ state = "idle", phase = null, asleep = false, stuck
   if (mic) return { icon: "👂", text: "słucham", ask: false };
   return live ? { icon: "🔇", text: "nie słucham, dotknij mnie", ask: false } : { icon: "🌙", text: "kamera wyłączona", ask: false };
 }
+
+/* ---------- oszczędzanie: co ile ms liczyć klatkę z kamery (0 = pełna prędkość, tylko w jeździe) ---------- */
+export function paceMs({ state = "idle", phase = null, pose = false, poseTest = false, asleep = false } = {}) {
+  if (phase) return pose ? (phase === "ask" ? 110 : 300) : /look|settle|back/.test(phase) ? 150 : 450;   // poza chwilą „patrzę” gra nie potrzebuje obrazu
+  if (poseTest) return 130;
+  if (state === "idle") return asleep ? 1200 : 220;
+  return state === "hidden" ? 250 : /^(turnTo|trick|sway)$/.test(state) ? 150 : 0;
+}

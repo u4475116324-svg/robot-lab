@@ -1,22 +1,22 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.10.2";
-import { GridMap } from "./map.js?v=0.10.2";
-import { TurnModel } from "./turn.js?v=0.10.2";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.10.2";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.10.2";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.10.2";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.10.2";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, isTech, forVoice } from "./play.js?v=0.10.2";
-import { StallGuard } from "./stall.js?v=0.10.2";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.10.2";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.10.3";
+import { GridMap } from "./map.js?v=0.10.3";
+import { TurnModel } from "./turn.js?v=0.10.3";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.10.3";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.10.3";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.10.3";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.10.3";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice } from "./play.js?v=0.10.3";
+import { StallGuard } from "./stall.js?v=0.10.3";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.10.3";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.10.2";
+const VERSION = "0.10.3";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -541,6 +541,8 @@ function decide(now) {
   }
   useTurnModel(now); brain.cfg.localNav = arRunning && !!serialWriter && !handMode && !!arDepth && settings.arDepthModel;
   const res = brain.update({ dets: lastDets, detsFresh, stalled, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  // głębia liczy się tylko w jeździe, więc po ruszeniu z miejsca pierwszy pomiar przychodzi po chwili: bez niego nie jedź na ślepo
+  if (running && !scan && (res.motors ? res.motors.l + res.motors.r > 0.05 : /^(forward|slow)/.test(res.move))) { res.move = "stop"; res.motors = null; res.pulse = 0; res.detail = "czekam na pomiar odległości"; brain.lastOut = { move: "stop", motors: null }; }
   lastMoveSent = res.move;
   lastRes = res;
   for (const e of brain.drainEvents()) { log(e.ev === "stall" ? "stall" : "hide", e.ev === "stall" ? { ...e, shift: stall.shift && +stall.shift.v.toFixed(2), thr: +stall.threshold.toFixed(2) } : e); if (e.ev === "hide-end" && e.aligned) localStorage.setItem(SPEED_KEY, String(e.speedK)); }
@@ -574,7 +576,7 @@ const video = $("#cam");
 let stream = null, running = false, wakeLock = null, det = null, depth = null;
 async function startCamera() {
   const [w, h] = settings.res.split("x").map(Number);
-  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: settings.camera === "environment" ? "environment" : "user" }, width: { ideal: w }, height: { ideal: h } }, audio: false });
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: settings.camera === "environment" ? "environment" : "user" }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 20, max: 30 } }, audio: false });
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
@@ -608,7 +610,7 @@ async function startCameraMode() {
         if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), want: game.phase === "ask" ? game.move : null, ok: game.phase === "ask" ? lastPeople.map((k) => doesPose(k, game.move)) : null, p: lastPeople.map((k) => [...poses(k).set].join("+")), ...(cycle % 15 === 0 ? { k: lastPeople.slice(0, 2).map((k) => k.map((q) => [Math.round(q[0]), Math.round(q[1]), +q[2].toFixed(1)])) } : {}) }); } }
         detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
         lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab;
-        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !pet.asleep) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
+        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state)) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
             applyBrainConfig(); const z = frameFit(d, yawAtGrab, tAtGrab); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
@@ -621,7 +623,8 @@ async function startCameraMode() {
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
     } catch (e) { if (running) showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
-    bmp.close(); cycle++; if (pet.asleep && faceOn && brain.state === "idle") await sleep(800);   // śpi: mniej liczenia, telefon się nie grzeje
+    bmp.close(); cycle++;
+    { const w = paceMs({ state: brain.state, phase: game && game.phase, pose: !!poseNet, poseTest, asleep: pet.asleep && faceOn }) - (performance.now() - tAtGrab); if (w > 4) await sleep(w); }   // odpoczynek między klatkami: telefon mniej się grzeje
     await nextFrame();
   }
   clearInterval(ctl);
@@ -1248,8 +1251,10 @@ function updateStats() {
 function setStat(id, value, label) { const el = $("#" + id); el.textContent = value; const sp = el.nextElementSibling; if (sp && sp.textContent !== label) sp.textContent = label; }
 function drawLoop() {
   const ov = $("#ov"), ctx = ov.getContext("2d"), radar = $("#radar"), rc = radar.getContext("2d");
-  const step = () => {
-    if (!running) { ctx.clearRect(0, 0, ov.width, ov.height); return; }
+  let drawT = 0;
+  const step = (t = 0) => {
+    if (running && (faceOn || t - drawT < 66)) return requestAnimationFrame(step);   // 15 klatek/s wystarczy, a pod mordką nie ma czego rysować
+    drawT = t; if (!running) { ctx.clearRect(0, 0, ov.width, ov.height); return; }
     if (video.videoWidth && ov.width !== video.videoWidth) { ov.width = video.videoWidth; ov.height = video.videoHeight; }
     ctx.clearRect(0, 0, ov.width, ov.height);
     const sx = ov.width / srcW, sy = ov.height / srcH;
