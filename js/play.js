@@ -150,8 +150,59 @@ export class BabaBack extends BabaJaga {
   }
 }
 
+/* ---------- Przynieś mi zabawkę ---------- */
+// cls: numery klas modelu zabawek; podobne rzeczy (miś i pluszak, autko i ciężarówka) liczą się jako to samo, bo model je myli
+export const TOYS = {
+  mis: { cls: [0, 1], ask: "misia albo pluszaka", is: "pluszak", icon: "🧸", home: true }, auto: { cls: [3, 4], ask: "autko", is: "autko", icon: "🚗", home: true }, pilka: { cls: [11], ask: "piłkę", is: "piłka", icon: "⚽", home: true },
+  ksiazka: { cls: [16], ask: "książkę", is: "książka", icon: "📖", home: true }, but: { cls: [15], ask: "but", is: "but", icon: "👟", home: true }, poduszka: { cls: [19], ask: "poduszkę", is: "poduszka", icon: "🛏️", home: true },
+  lalka: { cls: [2, 9], ask: "lalkę albo figurkę", is: "lalka albo figurka", icon: "🪆" }, pociag: { cls: [5], ask: "pociąg", is: "pociąg", icon: "🚂" }, klocki: { cls: [6, 7], ask: "klocki", is: "klocki", icon: "🧱" }, dino: { cls: [8], ask: "dinozaura", is: "dinozaur", icon: "🦖" },
+  robot: { cls: [10], ask: "robota", is: "robot", icon: "🤖" }, balon: { cls: [12], ask: "balon", is: "balon", icon: "🎈" }, puzzle: { cls: [13], ask: "puzzle", is: "puzzle", icon: "🧩" }, plecak: { cls: [14], ask: "plecak", is: "plecak", icon: "🎒" },
+};
+/* intro -> fetch (prosi o rzecz i patrzy) -> note -> znów fetch; po 6 rundach koniec. Pyta o rzeczy, które są w każdym domu, i o te, które już kiedyś widział (known).
+   Rzecz, która leży w tle od początku, nie liczy się i o nią nie pyta. */
+export class ToyHunt {
+  constructor({ rnd = Math.random, now = 0, voice = false, known = [] } = {}) {
+    Object.assign(this, { rnd, voice, t0: now, round: 0, rounds: 6, stars: 0, empty: 0, over: false, known: new Set(known.filter((k) => TOYS[k])), skip: new Set(), seen: {}, bg: new Set(), want: null, last: null, otherT: -1e9 });
+    this.set("intro", now, 6000); this.out = [{ mood: "happy", ms: 5500, sound: "chirp", say: "Przynieście mi zabawkę! Powiem, co chcę zobaczyć, a wy pokażcie mi to blisko oczu." }];
+  }
+  set(phase, now, ms) { this.phase = phase; this.at = now; this.until = now + ms; this.heardT = 0; }
+  take() { const o = this.out; this.out = []; return o; }
+  touch() { return false; }
+  frame() {}
+  // wynik modelu: [{ cls, conf, h }] (h: wysokość ramki w ułamku kadru)
+  toys(list, now) {
+    const here = new Set(); for (const [k, T] of Object.entries(TOYS)) {
+      const b = list.filter((q) => T.cls.includes(q.cls)).sort((p, q) => q.conf - p.conf)[0], s = this.seen[k] || (this.seen[k] = { v: 0, t: -1e9 });
+      if (b) { here.add(k); s.v = Math.min(4, s.v + (b.conf >= 0.35 ? 1 : 0.6)); s.t = now; s.h = b.h; } else s.v = Math.max(0, s.v - 0.5);   // pojedyncze mignięcie to za mało, jedna zgubiona klatka nie przeszkadza
+    }
+    for (const k of [...this.bg]) if (now - this.seen[k].t > 2500) this.bg.delete(k);   // zniknęła z tła, więc ktoś ją zabrał: może ją zaraz przynieść
+    if (this.over) return; const sure = (k) => this.seen[k].v >= 2 && here.has(k) && this.seen[k].h >= 0.12;
+    if (this.phase !== "fetch") { for (const k of here) if (this.seen[k].v >= 2) this.bg.add(k); return; }
+    if (!this.heardT) return;
+    if (sure(this.want) && !this.bg.has(this.want)) { this.known.add(this.want); this.stars++; this.empty = 0; return this.note(now, { mood: "love", sound: "ding", star: true, say: pick([`Tak! To jest ${TOYS[this.want].is}! Dziękuję!`, `Brawo! ${TOYS[this.want].is[0].toUpperCase() + TOYS[this.want].is.slice(1)}!`, "Super, właśnie o to prosiłem!"], this.rnd) }); }
+    const o = Object.keys(TOYS).find((k) => k !== this.want && sure(k) && this.seen[k].v >= 3 && !this.bg.has(k) && k !== this.told); if (o && now - this.otherT > 6000 && now - this.heardT > 1500) { this.otherT = now; this.told = o; this.known.add(o); this.until = Math.max(this.until, now + 15000); this.out.push({ mood: "surprised", ms: 1500, sound: "giggle", keep: true, icon: TOYS[this.want].icon, say: `O, ${TOYS[o].is}! Ładne. Ale ja proszę o ${TOYS[this.want].ask}.` }); }
+  }
+  note(now, r) { this.set("note", now, 3500); this.out.push({ ms: 3000, ...r }); }
+  tick(now, { speaking = false } = {}) {
+    if (this.over) return this.take();
+    if (this.phase === "fetch") {
+      if (!this.heardT) { if (this.voice ? now > this.at + 700 && (!speaking || now > this.at + 8000) : now > this.at + 1200) { this.heardT = now; this.until = now + 45000; } return this.take(); }
+      if (!this.hint && now - this.heardT > 20000) { this.hint = true; this.out.push({ sound: "meow", keep: true, icon: TOYS[this.want].icon, say: pick([`Szukacie? Czekam na ${TOYS[this.want].ask}.`, "Pokażcie blisko moich oczu!"], this.rnd) }); }
+      if (now < this.until || (speaking && now < this.until + 6000)) return this.take();
+      this.skip.add(this.want); if (++this.empty >= 3) return this.end({ mood: "sad", ms: 2500, sound: "meow", say: "Nikt nic nie przynosi. Kończę zabawę." });
+      this.note(now, { mood: "confused", sound: "chirp", say: "Nie macie? Nic nie szkodzi, poproszę o coś innego." }); return this.take();
+    }
+    if (now < this.until || (speaking && now < this.until + 6000)) return this.take();
+    if (this.round >= this.rounds) return this.end({ mood: "love", ms: 6000, sound: "fanfare", win: true, say: `Koniec! Macie ${this.stars} ${this.stars === 1 ? "gwiazdkę" : this.stars > 1 && this.stars < 5 ? "gwiazdki" : "gwiazdek"}. Dziękuję za zabawki! Teraz posprzątajcie je na miejsce.` });
+    const all = Object.keys(TOYS).filter((k) => (TOYS[k].home || this.known.has(k)) && !this.skip.has(k) && k !== this.last), C = all.filter((k) => !this.bg.has(k)), F = C.filter((k) => !(this.done || []).includes(k)), L = F.length ? F : C.length ? C : all.length ? all : ["mis"];
+    this.want = this.last = pick(L, this.rnd); (this.done || (this.done = [])).push(this.want); this.round++; this.hint = false; this.told = null; this.set("fetch", now, 1e9);
+    const T = TOYS[this.want]; this.out.push({ mood: null, ms: 0, keep: true, icon: T.icon, say: pick([`Przynieście mi ${T.ask}!`, `Poproszę ${T.ask}!`, `Pokażcie mi ${T.ask}!`], this.rnd) }); return this.take();
+  }
+  end(r) { this.over = true; this.out.push({ ...r, end: true }); return this.take(); }
+}
+
 /* ---------- rozmówki ---------- */
-export const GAMES = ["babajaga", "babajagaback", "dancestop", "kotekmowi"];
+export const GAMES = ["babajaga", "babajagaback", "dancestop", "kotekmowi", "toys"];
 // losuje zabawę, ale nie dwa razy z rzędu tę samą
 export function drawGame(last, rnd = Math.random, canTurn = true) { return pick(GAMES.filter((g) => g !== last && (canTurn || g !== "babajagaback")), rnd); }
 export function smallTalk(intent, { pet = null, now = new Date(), rnd = Math.random, name = "Robik" } = {}) {
@@ -179,7 +230,7 @@ export function forVoice(text) { const t = String(text).replace(NOISE, "").trim(
 
 /* ---------- ikona w rogu mordki: co robot robi i czy zrozumiał ---------- */
 const ICON = { come: ["🚶", "jadę do Ciebie"], follow: ["🚶", "idę za Tobą"], find: ["🔍", "szukam Cię"], chase: ["🐈", "szukam kota"], hide: ["📦", "chowam się"], hidden: ["🤫", "schowany"], explore: ["🧭", "zwiedzam"], goto: ["📍", "jadę do miejsca"], manual: ["🕹️", "jadę, jak każesz"], turnTo: ["👀", "patrzę na Ciebie"], trick: ["✨", "sztuczka"], sway: ["🎵", "tańczę"], program: ["🧩", "wykonuję program"] };
-const PHASE = { intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"], ask: ["👀", "patrzę, co robicie"], note: ["⭐", "wynik"] };
+const PHASE = { fetch: ["🧸", "czekam na zabawkę"], intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"], ask: ["👀", "patrzę, co robicie"], note: ["⭐", "wynik"] };
 // note: { kind: "what" | "name", heard } – ostatnia niezrozumiana wypowiedź; zwraca { icon, text, ask }
 export function statusIcon({ state = "idle", phase = null, asleep = false, stuck = false, hush = false, thinking = false, talking = false, mic = false, live = false, note = null } = {}) {
   const q = note && note.heard ? `„${note.heard.trim().slice(0, 32)}”` : "";

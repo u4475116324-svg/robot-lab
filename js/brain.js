@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.12.0";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.12.1";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -58,6 +58,7 @@ export function parseCommand(text) {
   if (/(bab\w* jag|babajag)/.test(n)) return { intent: "babajaga" };
   if (/(kotek mowi|kotek powiedzial|^mowi$|szymon mowi|simon)/.test(normalize(text))) return { intent: "kotekmowi" };
   if (/(taniec stop|tanca stop|tanczymy|stop taniec|potanczymy)/.test(n)) return { intent: "dancestop" };
+  if (/\b(?:zabawk\w*|zabawek)\b/.test(n) && !/\b(?:zostaw|posprzataj)/.test(n)) return { intent: "toys" };
   if (/(jakie|jakies|co|ktore|w co)\b.*\b(zabaw\w*|gry|gier|sie bawic|zagrac)/.test(n) && /(znasz|umiesz|potrafisz|masz)/.test(n)) return { intent: "games" };
   if (/(zabaw|pobaw|bawimy|bawic|zagraj|zagramy|pogramy|chce(?:my)? grac|wylosuj)/.test(n)) return { intent: "play" };
   if (/(co slychac|jak sie masz|jak sie czujesz|jak leci|co robisz|co tam)/.test(n)) return { intent: "howareyou" };
@@ -102,7 +103,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "jedź do innego pokoju", "wyjedź z pokoju", "zwiedź pokój", "baba jaga", "zaprogramujmy kotka", "co pamiętasz", "powtórz po mnie", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "jedź do innego pokoju", "wyjedź z pokoju", "zwiedź pokój", "baba jaga", "zaprogramujmy kotka", "co pamiętasz", "powtórz po mnie", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "przynieś zabawkę", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
