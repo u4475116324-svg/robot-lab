@@ -1,14 +1,14 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.13.0";
+import { MinHeap } from "./map.js?v=0.14.0";
 
 const DEG = Math.PI / 180;
 
 const SOFT = [1, 8, 4, 2];   // ile razy droższa jest droga pod blatem i tuż obok niego (obok: tylko w zwiedzaniu, map.wide; chowanie musi wjechać w wąskie przejście)
 export class HideMap {
   constructor({ size = 10, res = 0.05, robotH = 0.2, clear = 0.03, camH = 0.19 } = {}) {
-    this.size = size; this.res = res; this.n = Math.round(size / res); this.origin = -size / 2;
+    this.size = size; this.res = res; this.bans = []; this.n = Math.round(size / res); this.origin = -size / 2;
     this.pass = robotH + clear; this.robotH = robotH; this.camH = camH;
     const N = this.n * this.n;
     this.occ = new Int8Array(N);        // >0 przeszkoda na wysokości robota, <0 widziana wolna podłoga, 0 nieznane
@@ -105,6 +105,10 @@ export class HideMap {
     const now = frac(0); return now < 0.4 ? now / 2 : (now + Math.min(frac(0.35), frac(-0.35))) / 2;
   }
 
+  // „tędy nie”: zakaz wjazdu w koło (x, z, r) do chwili until. Zwykłe przeszkody na mapie potrafi skasować następny pomiar, który ich nie widzi; zakazu nie.
+  // Druga nieudana próba obok poszerza zakaz.
+  ban(x, z, r, until, man = false) { const o = this.bans.find((q) => q.man === man && Math.hypot(q.x - x, q.z - z) < (man ? 0.3 : 0.28)); if (o) { o.n++; o.until = Math.max(o.until, until); if (!man) { o.x = (o.x + x) / 2; o.z = (o.z + z) / 2; o.r = Math.min(0.34, o.r + 0.08); } else { o.x = x; o.z = z; o.r = r; } return o; } const q = { x, z, r, until, man, n: 1 }; this.bans.push(q); return q; }
+  banned(x, z, pad = 0) { return this.bans.some((q) => Math.hypot(q.x - x, q.z - z) < q.r + pad); }
   isUnder(x, z) { const c = this.cell(x, z); if (c < 0) return false; let n = 0; for (const k of [c, c + 1, c - 1, c + this.n, c - this.n]) if (this.over[k] > 10 && this.hi[k] < 1.2) n++; return n >= 3; }
 
   // najkrótsze drogi z R do wszystkiego w oknie 7,5 × 7,5 m; radius: pół szerokości robota + zapas; S: szukający (omijać) albo null;
@@ -120,6 +124,7 @@ export class HideMap {
       if (!this.hard[c] && (!(v > 35 || tall) || (trust && this.near[c] > trust * 50))) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
+    for (const q of this.bans) { const R0 = q.r / r, L = Math.ceil(R0 + K), i = ci(q.x) - i0, j = ci(q.z) - j0; for (let b = -L; b <= L; b++) for (let a = -L; a <= L; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.max(0, Math.sqrt(a * a + b * b) - R0); if (d < dist[y * W + x]) dist[y * W + x] = d; } }   // „tędy nie”: miejsca, gdzie robot już próbował i nie przejechał
     const rc = radius / r, si = ri - i0, sj = rj - j0, s = sj * W + si, shut = gates && gates.length ? new Uint8Array(W * W) : null;
     if (shut) for (const d of gates) for (let o = -d.w / 2 - 0.1; o <= d.w / 2 + 0.1; o += r / 2) for (const e of [-0.05, 0, 0.05]) { const i = ci(d.x + d.nz * o + d.nx * e) - i0, j = ci(d.z - d.nx * o + d.nz * e) - j0; if (i >= 0 && j >= 0 && i < W && j < W && Math.abs(i - si) + Math.abs(j - sj) > 3) shut[j * W + i] = 1; }   // gates: przez te drzwi nie wyjeżdżaj
     // najkrótsze drogi (Dijkstra): środkiem przejść, po nieznanym drożej i najwyżej 0,8 m w głąb, z dala od szukającego
@@ -241,7 +246,7 @@ export class HideMap {
   }
   freeArea() { let n = 0; for (const v of this.occ) if (v < -5) n++; return n * this.res * this.res; }   // m² widzianej wolnej podłogi
   // zapomnij większość mapy (po dłuższej jeździe odometria i tak się rozjeżdża)
-  forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed, this.hard]) a.fill(0); this.lo.fill(9); this.near.fill(250); this.labels = []; }
+  forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed, this.hard]) a.fill(0); this.lo.fill(9); this.near.fill(250); this.labels = []; this.bans = []; }
 
   // nazwa zasłony: najbliższy mebel z detekcji, inaczej „róg” (coś wysokiego) albo „przeszkoda”
   addLabel(pl, x, z, yaw) {   // kierunek z detekcji -> pierwsza rzecz na mapie w tym kierunku
@@ -261,6 +266,7 @@ export class HideMap {
       for (let i = 0; i < this.n; i++) { const c = j * this.n + i, v = this.occ[c], o = this.over[c] > 10; if (!v && !o) continue; const xx = X(this.origin + i * this.res); if (xx < -p || xx > W) continue;
         ctx.fillStyle = v > 35 ? "#e6e9ee" : o ? "#4da3ff" : v < 0 ? "#1b3a2a" : "#555"; ctx.fillRect(xx, yy, p, p); } }
     if (spot) { ctx.strokeStyle = "#ffb020"; ctx.lineWidth = 2; ctx.beginPath(); (spot.path || []).forEach((q, i) => (i ? ctx.lineTo(X(q.x), Y(q.z)) : ctx.moveTo(X(q.x), Y(q.z)))); ctx.stroke(); ctx.fillStyle = "#ffb020"; ctx.beginPath(); ctx.arc(X(spot.x), Y(spot.z), 6, 0, 7); ctx.fill(); }
+    for (const q of this.bans) { ctx.strokeStyle = q.man ? "#ffb347" : "#ff5c5c"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(q.x), Y(q.z), q.r * s, 0, 7); ctx.stroke(); }   // „tędy nie”
     for (const d of doors || []) { ctx.strokeStyle = d.bad ? "#8a5a5a" : "#ff9ff3"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(d.x + d.nz * d.w / 2), Y(d.z - d.nx * d.w / 2)); ctx.lineTo(X(d.x - d.nz * d.w / 2), Y(d.z + d.nx * d.w / 2)); ctx.stroke(); }   // przejścia
     if (seeker) { ctx.fillStyle = "#ff5c5c"; ctx.beginPath(); ctx.arc(X(seeker.x), Y(seeker.z), 6, 0, 7); ctx.fill(); }
     const y = yaw * DEG; ctx.strokeStyle = ctx.fillStyle = "#3ddc84"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(W / 2, H / 2); ctx.lineTo(W / 2 - Math.sin(y) * 16, H / 2 - Math.cos(y) * 16); ctx.stroke(); ctx.beginPath(); ctx.arc(W / 2, H / 2, 5, 0, 7); ctx.fill();

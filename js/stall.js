@@ -30,8 +30,8 @@ export function rotateView(a, w, h, dyaw, tilt = 20, vfov = 65) {
 }
 
 export class StallGuard {
-  constructor() { this.noise = 0.055; this.tilt = 20; this.vfov = 65; this.reset(); }
-  reset() { this.kind = "stop"; this.since = 0; this.yaws = []; this.cmds = []; this.shift = null; this.low = 0; this.lowT = 0; this.frames = []; }
+  constructor() { this.all = []; this.noise = 0.055; this.tilt = 20; this.vfov = 65; this.reset(); }
+  reset() { this.kind = "stop"; this.since = 0; this.yaws = []; this.cmds = []; this.shift = null; this.low = 0; this.lowT = 0; this.frames = []; this.sure = 0; this.sureFrom = 0; this.sureT = 0; }
   // jaka część czasu od t0 to była jazda do przodu (nie obrót w miejscu)
   driving(t0, now) {
     let on = 0; const C = this.cmds; if (!C.length || C[0][0] > t0 + 60) return 0;
@@ -40,6 +40,7 @@ export class StallGuard {
   }
   // nowa mała klatka (jasność 0–255), t: chwila zrobienia, yaw° w tej chwili
   frame(g, w, h, t, yaw = 0) {
+    this.w = w; this.h = h; this.all.push({ t, g, yaw }); while (t - this.all[0].t > 5000) this.all.shift();
     this.frames.push({ t, g, yaw }); while (this.frames.length > 2 && t - this.frames[1].t >= 900) this.frames.shift();
     const o = this.frames[0]; if (t - o.t > 2000) this.frames.splice(0, this.frames.length - 1); if (t - o.t < 800 || t - o.t > 2000) return;
     const dy = yaw - o.yaw; if (Math.abs(dy) > 8) { this.shift = null; return; }   // duży obrót: nie porównuję
@@ -48,21 +49,50 @@ export class StallGuard {
     if (this.kind === "stop") { if (this.since && o.t - this.since > 300) this.noise += 0.15 * (Math.min(s, 0.3) - this.noise); return; }   // robot stoi: mierz szum obrazu
     if (this.driving(o.t, t) < 0.7) return;
     if (s < this.threshold + (Math.abs(dy) > 0.2 ? 0.04 + 0.015 * Math.abs(dy) : 0)) { this.low++; this.lowT = t; } else this.low = 0;
+    if (s < Math.max(0.11, Math.min(0.165, this.noise * 1.5)) + (Math.abs(dy) > 0.2 ? 0.02 + 0.012 * Math.abs(dy) : 0) && this.driving(o.t, t) > 0.9) { if (!this.sure) this.sureFrom = o.t; this.sure++; this.sureT = t; } else this.sure = 0;   // prawie ten sam obraz mimo jazdy: robot stoi od chwili sureFrom
+  }
+  // od kiedy obraz jest taki sam jak teraz (przy tym samym kierunku): od tej chwili robot stoi, choć silniki pracowały. null = nie da się powiedzieć
+  sameSince(yaw) {
+    const A = this.all, n = A.length; if (n < 3) return null; const c = A[n - 1], thr = Math.max(0.11, Math.min(0.17, this.noise * 1.6)); let from = null, miss = 0;
+    for (let i = n - 2; i >= 0; i--) { const f = A[i], dy = c.yaw - f.yaw; if (Math.abs(dy) > 14) { if (++miss > 3) break; continue; } const s = imageShift(Math.abs(dy) > 0.2 ? rotateView(f.g, this.w, this.h, dy, this.tilt, this.vfov) : f.g, c.g, this.w, this.h); if (s != null && s < thr + (Math.abs(dy) > 0.2 ? 0.02 + 0.012 * Math.abs(dy) : 0)) { from = f.t; miss = 0; } else if (++miss > 3) break; }
+    return from;
   }
   get threshold() { return Math.max(0.13, Math.min(0.35, this.noise * 2.2)); }
   // m: { l, r } wysłane do silników; moved: przesunięcie w metrach w ostatniej ~1,1 s (ARCore) albo null = oceń z obrazu
   update(now, m, yaw, { moved = null, gyro = true } = {}) {
     const v = (m.l + m.r) / 2, w = (m.l - m.r) / 2, kind = Math.abs(v) > 0.04 ? (v > 0 ? "drive" : "back") : Math.abs(w) > 0.04 ? (w > 0 ? "right" : "left") : "stop";
-    if (kind !== this.kind) { this.kind = kind; this.since = now; this.yaws.length = 0; if (kind === "back") this.low = 0; }
-    const fwd = v > 0.04 && Math.abs(w) < v * 1.5, C = this.cmds; if (!C.length || C[C.length - 1][1] !== fwd) C.push([now, fwd]); while (C.length > 1 && now - C[1][0] > 2500) C.shift();
+    if (kind !== this.kind) { this.kind = kind; this.since = now; this.yaws.length = 0; if (kind === "back") this.low = this.sure = 0; }
+    const fwd = v > 0.04 && Math.abs(w) < v * 1.5, C = this.cmds; if (fwd) this.pushT = now; this.power = Math.abs(v); if (!C.length || C[C.length - 1][1] !== fwd) C.push([now, fwd]); while (C.length > 1 && now - C[1][0] > 2500) C.shift();
     this.yaws.push([now, yaw]); while (this.yaws.length > 2 && now - this.yaws[1][0] >= 900) this.yaws.shift();
-    let hit = null;
+    let hit = null; this.stillFrom = null;
     if (kind === "left" || kind === "right") { if (gyro && now - this.since > 1000 && now - this.yaws[0][0] >= 850 && Math.abs(yaw - this.yaws[0][1]) < 5) hit = "turn"; }
     else if (kind === "drive") {
       if (moved != null) { if (moved < 0.03 && this.driving(now - 1200, now) > 0.8) hit = "drive"; }
+      else if (this.sure >= (this.power > 0.22 ? 2 : 4) && now - this.sureT < 500) { hit = "drive"; this.stillFrom = this.sureFrom; }
       else if (this.low >= 3 && now - this.lowT < 600) hit = "drive";   // trzy porównania z rzędu bez ruchu
     }
-    if (hit) { this.reset(); this.kind = kind; this.since = now; }
+    if (hit) { const a = this.sameSince(yaw), f = a != null && (this.stillFrom == null || a < this.stillFrom) ? a : this.stillFrom; this.reset(); this.kind = kind; this.since = now; this.stillFrom = f; this.pushed = f != null && this.pushT > f; }
     return hit;
+  }
+}
+
+// Krótkie pchnięcia (po 0,2 s), po których obraz jest wciąż ten sam: robot oparł się o coś i stoi, choć silniki pracowały.
+// StallGuard tego nie widzi, bo potrzebuje całej sekundy jazdy. Porównuję klatki zrobione na postoju: przed pchnięciem i po nim.
+export class NudgeCheck {
+  constructor() { this.tilt = 5; this.vfov = 65; this.reset(); }
+  reset() { this.ref = null; this.push = 0; this.rest = 0; this.last = null; this.dirty = false; }
+  // m: moce kół wysłane do silników; wywoływać w każdej klatce decyzji
+  motors(now, m) {
+    const v = (m.l + m.r) / 2, w = (m.l - m.r) / 2, dt = this.last == null ? 0 : Math.min(200, now - this.last); this.last = now;
+    if (Math.abs(v) < 0.02 && Math.abs(w) < 0.02) { if (!this.rest) this.rest = now; return; } this.rest = 0;
+    if (v > 0.04 && Math.abs(w) < v * 1.5) this.push += dt; else if (v < -0.04) this.dirty = true;   // cofnięcie: punkt odniesienia przepada
+  }
+  // klatka 48×64 z chwili t; zwraca { since, push } gdy mimo pchnięć robot się nie ruszył, inaczej null
+  frame(g, w, h, t, yaw, threshold = 0.13) {
+    if (!this.rest || t - this.rest < 220) return null; const R = this.ref;
+    if (!R || this.dirty || Math.abs(yaw - R.yaw) > 7 || t - R.t > 9000) { this.ref = { g, t, yaw }; this.push = 0; this.dirty = false; return null; }
+    if (this.push < 450) { if (!this.push) this.ref = { g, t, yaw }; return null; }
+    const dy = yaw - R.yaw, s = imageShift(Math.abs(dy) > 0.2 ? rotateView(R.g, w, h, dy, this.tilt, this.vfov) : R.g, g, w, h), P = this.push, still = s != null && s < Math.min(0.2, threshold) + (Math.abs(dy) > 0.2 ? 0.03 + 0.012 * Math.abs(dy) : 0);
+    this.ref = { g, t, yaw }; this.push = 0; this.val = s; return still ? { since: R.t, push: P } : null;
   }
 }

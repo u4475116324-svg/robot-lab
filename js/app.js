@@ -1,26 +1,27 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.13.0";
-import { corridorFront } from "./hidemap.js?v=0.13.0";
-import { GridMap } from "./map.js?v=0.13.0";
-import { TurnModel } from "./turn.js?v=0.13.0";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.13.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.13.0";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.13.0";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.13.0";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.13.0";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.13.0";
-import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.13.0";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.13.0";
-import { StallGuard } from "./stall.js?v=0.13.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.13.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.14.0";
+import { corridorFront } from "./hidemap.js?v=0.14.0";
+import { GridMap } from "./map.js?v=0.14.0";
+import { TurnModel } from "./turn.js?v=0.14.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.14.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.14.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.14.0";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.14.0";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.14.0";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.14.0";
+import { TiltFilter } from "./tilt.js?v=0.14.0";
+import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.14.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.14.0";
+import { StallGuard, NudgeCheck } from "./stall.js?v=0.14.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.14.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.13.0";
+const VERSION = "0.14.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -95,7 +96,7 @@ function logDepthFrame(d, z, yaw) {
 function brainConfig() {
   return {
     camHeight: settings.camHeightCm / 100,
-    tiltDeg: settings.tiltAuto && sensors.tiltDeg != null ? sensors.tiltDeg : settings.tiltDeg,
+    tiltDeg: settings.tiltAuto && sensors.tiltDeg != null ? (frameTilt != null && running ? frameTilt : sensors.tiltDeg) : settings.tiltDeg,
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
     confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
@@ -124,6 +125,10 @@ function feedFrom(type, e) {
     case "stall": return feed(`silniki pracują, a robot ${e.kind === "turn" ? "się nie obraca" : "nie jedzie"} – cofam (${e.n}. raz)`, true);
     case "hide": switch (e.ev) {
       case "explore": return e.goal ? feed(`przystanek ${e.stops}: jadę obejrzeć miejsce ${m1(e.len)} m stąd`) : feed("nie widzę już nieznanych miejsc");
+      case "avoid": return feed(e.why === "pomyłka" ? "jednak wolne, jadę dalej" : `${e.why}: tędy nie, szukam objazdu`);
+      case "home-look": return feed(e.ok ? "poznaję to miejsce: tu zaczynałem" : "to nie wygląda jak start");
+      case "unmoved": return feed("silniki pracowały, a stoję: o coś się oparłem");
+      case "giveup": return feed("tam się nie dostanę, wybieram inne miejsce");
       case "hop": return feed("wiem, dokąd dalej: jadę bez rozglądania");
       case "door": return feed(`widzę przejście szerokie na ${Math.round(e.w * 100)} cm`);
       case "room": return feed(e.ok ? `inny pokój: widzę ${m1(e.m2)} m² podłogi za progiem` : "to nie był inny pokój, szukam dalej");
@@ -191,6 +196,8 @@ function downloadLog() {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+const tiltF = new TiltFilter(); let frameTilt = null, motorT = 0, pitchLog = 0;   // frameTilt: pochylenie z chwili zrobienia zdjęcia, które właśnie liczymy
+const tiltFace = () => (!arRunning && settings.camera === "user" ? 1 : -1), tiltGyro = (degs) => tiltF.gyro(performance.now(), -tiltFace() * degs, performance.now() - motorT > 700);
 /* ---------- czujniki (tryb bez mapy; w ARCore obrót bierzemy z pozycji) ---------- */
 let dmBound = false;
 function startSensors() {
@@ -198,7 +205,7 @@ function startSensors() {
   const setUp = (v) => { const n = Math.hypot(...v) || 1; sensors.up = v.map((x) => x / n); 
     // pochylenie kamery, + = patrzy w górę. Przednia kamera patrzy w stronę ekranu (+z), tylna w przeciwną – znak jest odwrotny!
     const face = !arRunning && settings.camera === "user" ? 1 : -1;
-    sensors.tiltDeg = (Math.atan2(face * sensors.up[2], sensors.up[1]) * 180) / Math.PI; };
+    sensors.tiltDeg = (Math.atan2(face * sensors.up[2], sensors.up[1]) * 180) / Math.PI; tiltF.gravity(performance.now(), sensors.tiltDeg); };
   try {
     const Grav = window.GravitySensor || window.Accelerometer;
     if (Grav) {
@@ -211,7 +218,7 @@ function startSensors() {
     if (window.Gyroscope) {
       const gy = new Gyroscope({ frequency: 60 }); let last = null;
       gy.addEventListener("reading", () => { const t = gy.timestamp;
-        if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up, w = ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * 180) / Math.PI; sensors.yaw += w * dt; sensors.rate = Math.abs(w); }
+        if (last != null && !arRunning) { const dt = (t - last) / 1000, u = sensors.up, w = ((gy.x * u[0] + gy.y * u[1] + gy.z * u[2]) * 180) / Math.PI; sensors.yaw += w * dt; sensors.rate = Math.abs(w); tiltGyro((gy.x * 180) / Math.PI); }
         last = t; if (!gotGyro) $("#sensorWarn").hidden = true; gotGyro = true; sensors.source = "żyroskop"; });
       gy.addEventListener("error", (e) => log("sensor-error", { what: "gyro", err: e.error.name })); gy.start();
     }
@@ -224,7 +231,7 @@ function startSensors() {
     const now = performance.now();
     if (!gotGyro && !arRunning && r && r.alpha != null && lastT != null) {
       const dt = Math.min(0.2, (now - lastT) / 1000), u = sensors.up;
-      const w = r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]; sensors.yaw += w * dt; sensors.rate = Math.abs(w); if (sensors.source === "brak") $("#sensorWarn").hidden = true; sensors.source = "devicemotion";
+      const w = r.beta * u[0] + r.gamma * u[1] + r.alpha * u[2]; sensors.yaw += w * dt; sensors.rate = Math.abs(w); tiltGyro(r.beta); if (sensors.source === "brak") $("#sensorWarn").hidden = true; sensors.source = "devicemotion";
     }
     lastT = now;
   });
@@ -562,12 +569,13 @@ function decide(now) {
   const detsFresh = detSeq !== decidedSeq; decidedSeq = detSeq;
   const depthFresh = depthSeq !== decidedDepthSeq; decidedDepthSeq = depthSeq;
   // silniki pracują, a robot stoi? (tylko z podłączonym Pico – bez niego „jeździ” człowiek)
-  let stalled = null;
+  let stalled = null; const unmoved = nudgeHit; nudgeHit = null; if (lastMotors.l || lastMotors.r) motorT = now;
   if (settings.stallGuard && serialWriter) {
+    nudge.motors(now, lastMotors);
     stalled = stall.update(now, lastMotors, sensors.yaw, { gyro: arRunning || sensors.source !== "brak" });
   }
   useTurnModel(now); brain.cfg.localNav = arRunning && !!serialWriter && !handMode && !!arDepth && settings.arDepthModel;
-  const res = brain.update({ dets: lastDets, detsFresh, stalled, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  const res = brain.update({ dets: lastDets, detsFresh, stalled, stillFrom: stall.stillFrom, pushed: stall.pushed, unmoved, view: viewNow && now - viewNow.t < 600 ? viewNow : null, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
   // głębia liczy się tylko w jeździe, więc po ruszeniu z miejsca pierwszy pomiar przychodzi po chwili: bez niego nie jedź na ślepo
   if (running && !scan && (res.motors ? res.motors.l + res.motors.r > 0.05 : /^(forward|slow)/.test(res.move))) { res.move = "stop"; res.motors = null; res.pulse = 0; res.detail = "czekam na pomiar odległości"; brain.lastOut = { move: "stop", motors: null }; }
   lastMoveSent = res.move;
@@ -607,6 +615,14 @@ async function startCamera() {
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
+// mała szara klatka co ok. 0,13 s, niezależnie od wolniejszej detekcji: czy robot naprawdę się rusza, gdy silniki pracują
+const nudge = new NudgeCheck(); let nudgeHit = null, viewNow = null;
+setInterval(() => {
+  const now = performance.now(); if (!running || !serialWriter || !settings.stallGuard || !smallCtx || !video.videoWidth || (now - motorT > 1600 && brain.state !== "explore") || document.hidden) return;
+  smallCtx.drawImage(video, 0, 0, 48, 64); const px = smallCtx.getImageData(0, 0, 48, 64).data, g = new Float32Array(48 * 64); for (let i = 0; i < g.length; i++) g[i] = 0.3 * px[i * 4] + 0.6 * px[i * 4 + 1] + 0.1 * px[i * 4 + 2];
+  const y = sensors.yaw; viewNow = { g, yaw: y, t: now }; stall.tilt = nudge.tilt = brain.cfg.tiltDeg; stall.vfov = nudge.vfov = settings.vfovDeg; stall.frame(g, 48, 64, now, y); nudgeHit = nudge.frame(g, 48, 64, now, y, stall.threshold) || nudgeHit;
+  if (stall.shift && now - pitchLog > 1000) { pitchLog = now; const w = tiltF.swing(now - 1000); log("move", { v: +stall.shift.v.toFixed(3), noise: +stall.noise.toFixed(3), m: [+lastMotors.l.toFixed(2), +lastMotors.r.toFixed(2)], tilt: +(tiltF.v ?? 0).toFixed(1), grav: +(sensors.tiltDeg ?? 0).toFixed(1), ...(w ? { swing: +w.deg.toFixed(1), rate: Math.round(w.rate) } : {}) }); }
+}, 130);
 let lastRes0 = null;   // ostatni wynik detekcji (w zwiedzaniu z segmentacją liczony co drugą klatkę)
 const smallCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
 async function startCameraMode() {
@@ -625,12 +641,7 @@ async function startCameraMode() {
   let cycle = 0;
   while (running) {
     let bmp; try { bmp = await createImageBitmap(video); } catch { await nextFrame(); continue; }
-    const tAtGrab = performance.now(), rateAtGrab = sensors.rate, yawAtGrab = sensors.yaw;   // kierunek robota w chwili zrobienia klatki (wynik przyjdzie, gdy już się obróci)
-    if (settings.stallGuard && smallCtx) {   // mała szara klatka do sprawdzania, czy robot naprawdę się rusza
-      smallCtx.drawImage(bmp, 0, 0, 48, 64); const px = smallCtx.getImageData(0, 0, 48, 64).data, g = new Float32Array(48 * 64);
-      for (let i = 0; i < g.length; i++) g[i] = 0.3 * px[i * 4] + 0.6 * px[i * 4 + 1] + 0.1 * px[i * 4 + 2];
-      stall.tilt = brain.cfg.tiltDeg; stall.vfov = settings.vfovDeg; stall.frame(g, 48, 64, tAtGrab, yawAtGrab);
-    }
+    const tAtGrab = performance.now(), rateAtGrab = sensors.rate, yawAtGrab = sensors.yaw; frameTilt = tiltF.at(tAtGrab - 50); const pitchRate = tiltF.swing(tAtGrab - 120)?.rate || 0;   // kierunek robota w chwili zrobienia klatki (wynik przyjdzie, gdy już się obróci)
     try {
       if (!mind.busy) {
         if (wantPose !== !!poseNet || wantToy !== toyLoaded) await swapModels();
@@ -656,7 +667,7 @@ async function startCameraMode() {
             if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
             prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
             const half = brain.cfg.hfovDeg / 2, people = r.boxes.filter((b) => b.cls === CLS.person || b.cls === CLS.cat).map((b) => ({ az: ((b.x1 + b.x2) / srcW - 1) * half, half: ((b.x2 - b.x1) / srcW) * half }));
-            lastDepthFrame = { pts: sc.pts, weak: sc.weak, yaw: yawAtGrab, t: tAtGrab, rate: rateAtGrab, people, sure: z.sure }; depthSeq++;
+            lastDepthFrame = { pts: sc.pts, weak: sc.weak, yaw: yawAtGrab, t: tAtGrab, rate: Math.max(rateAtGrab, pitchRate * 4), people, sure: z.sure }; depthSeq++;
           }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU

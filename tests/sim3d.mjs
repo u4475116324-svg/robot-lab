@@ -3,7 +3,7 @@
 // głębi: 1/model = a + b/prawda, a i b inne w każdym widoku (bliska podłoga „2–3 m”, daleka ściana „3–6 m”). yaw° w lewo, 0 = patrzy w -z.
 import { Brain, CLS, floorScan, floorFit, FitTracker } from "../js/brain.js";
 import { floorEdge, fusePts, segFit, segTrust, settle } from "../js/floor.js"; import { scanPts } from "../js/brain.js";
-import { StallGuard } from "../js/stall.js";
+import { NudgeCheck } from "../js/stall.js"; import { StallGuard } from "../js/stall.js";
 import { TurnModel } from "../js/turn.js";
 const D2R = Math.PI / 180, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
 export const box = (x0, x1, z0, z1, y0, y1, name = "") => ({ x0, x1, z0, z1, y0, y1, name });
@@ -68,14 +68,14 @@ export class World {
     return { cls: m, lw: w, lh: h, n2 };
   }
   // mały szary obraz 48×64 z kamery: jasność ścian i mebli, słaby wzór na powierzchniach, szum matrycy, pływająca ekspozycja
-  image(pxNoise = 2) {
+  image(pxNoise = this.pxNoise ?? 0.9) {   // szum jak w telefonie: w dzienniku 25.12 mediana zmian obrazu na postoju była poniżej 0,06
     const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes.filter((b) => b.name !== "szyba"), this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
     for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
       let s = 0; for (const [a, b] of [[0.25, 0.25], [0.75, 0.75]]) {
         const X = (u + a - w / 2) / f, Y = (v + b - h / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th), dx = -Math.sin(y) * F + Math.cos(y) * X, dz = -Math.cos(y) * F - Math.sin(y) * X;
         let t = hit(r.x, this.camH, r.z, dx, U, dz, all), base = hitId < 0 ? 200 : 70 + ((hitId * 67) % 130);
         if (U < 0 && -this.camH / U < t) { t = -this.camH / U; base = 120; } if (U > 0 && (2.5 - this.camH) / U < t) { t = (2.5 - this.camH) / U; base = 225; }
-        const px = r.x + dx * t, py = this.camH + U * t, pz = r.z + dz * t; s += base + 5 * Math.sin(px * 9 + pz * 7) + 4 * Math.sin(py * 12 + px * 3);
+        const px = r.x + dx * t, py = this.camH + U * t, pz = r.z + dz * t; s += base + 9 * Math.sin(px * 9 + pz * 7) + 7 * Math.sin(py * 12 + px * 3) + (t < 2.2 ? 9 * Math.sin(px * 27 - pz * 19 + py * 21) : 0);   // faktura: panele, słoje, tkanina
       }
       g[v * w + u] = s / 2 + exp + (this.rnd() + this.rnd() - 1) * pxNoise * 1.7;
     }
@@ -106,7 +106,7 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow
   const c = { useMind: false, hfovDeg: 51.1, camFwd: W.camF, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
   const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
-  const guard = new StallGuard(); let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
+  const guard = new StallGuard(), nudge = new NudgeCheck(); let unmoved = null, view = null; let last = { l: 0, r: 0 }, falseStall = 0, realStall = 0, still = 0;
   // act: { tau, lag } – silniki z opóźnieniem jak w robocie; turn: mózg z modelem obrotu
   const aq = [[-1e9, 0, 0]]; let pulseEnd = 0; if (act) W.lag = act.lag; if (withTurn) b.turn = new TurnModel({ tau: 0.05, lag: 0.1, scale: 0.75, k: 330 });
   says.push(b.command(cmd, 0, W.r.yaw));
@@ -121,8 +121,8 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow
         const z = tracker.next((use && segFit(e.v.gray, e.v.w, e.v.h, e.v.range, e.sg.cls, e.sg.lw, e.sg.lh, FL, b.cfg)) || ff, e.yaw, e.t);
         b.setConfig({ depthFit: z.fit }); if (z.sure) scales.push([z.fit.b / e.fit.b, z.fit.a / Math.max(0.01, e.fit.a)]);
         const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); if (use) { settle(ed, z.sure ? scan : null, cam, b.cfg.robotW / 2 + 0.02, !!(ff && ff.cols > 0.3)); const F = fusePts(z.sure ? scan : null, ed, cam); scan = scanPts(F.pts, F.weak, 51.1 * D2R, b.cfg); if (ed.share > 0.04) z.sure = true; } const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, weak: scan.weak, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people, sure: z.sure }; zF = true; } }
-    let stalled = null; if (stall) { if (i % 3 === 0) guard.frame(W.image(), 48, 64, t, W.r.yaw); stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
-    const r = b.update({ dets, detsFresh: dF, stalled, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
+    let stalled = null; if (stall) { nudge.motors(t, last); unmoved = null; if (i % 3 === 0) { const im = W.image(); view = { g: im, yaw: W.r.yaw, t }; guard.frame(im, 48, 64, t, W.r.yaw); unmoved = nudge.frame(im, 48, 64, t, W.r.yaw, guard.threshold); } stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
+    const r = b.update({ dets, detsFresh: dF, stalled, stillFrom: guard.stillFrom, pushed: guard.pushed, unmoved, view, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
     if (r.say) says.push(r.say); for (const e of b.drainEvents()) evs.push({ t, ...e });
     const m = r.motors || { l: MV[r.move][0], r: MV[r.move][1] }; if (onStep) onStep(b, r, t, W); const p0 = [W.r.x, W.r.z, W.r.yaw]; if (act) {
       if (!(r.hold && pulseEnd > t)) { while (aq.at(-1)[0] >= t) aq.pop(); aq.push([t, m.l, m.r]); pulseEnd = 0; if (r.pulse) { pulseEnd = t + r.pulse; aq.push([pulseEnd, 0, 0]); } if (b.turn) { const v = (m.l + m.r) / 4, w = (m.l - m.r) / 2 * 0.75; b.turn.command(t, v + w, v - w, r.pulse); } }
