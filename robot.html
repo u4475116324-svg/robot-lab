@@ -109,6 +109,7 @@
   #progPad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; } #progPad button, #recPlay button { width: 84px; height: 72px; font-size: 36px; padding: 0; border-radius: 18px; } .bigrow { display: flex; gap: 12px; } .bigrow button { width: 84px; height: 72px; font-size: 32px; padding: 0; border-radius: 18px; } #progGo { background: #14532d; }
   #progInfo, #recInfo { min-height: 22px; text-align: center; color: #ffd479; } #recBtn { width: 150px; height: 150px; border-radius: 50%; font-size: 70px; padding: 0; } #recBtn.on { background: #7a1717; } #recPlay { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; } #recPlay[hidden], #recSave[hidden] { display: none; } #recTrack { width: 70vw; height: 8px; background: #1b2430; border-radius: 4px; } #recBar { height: 100%; width: 0; background: #ff5c5c; border-radius: 4px; }
   .noterow { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; } .noterow button { margin: 0; padding: 6px 10px; }
+  #floorBox button { padding: 10px 14px; margin: 4px 4px 4px 0; } #floorTable { border-collapse: collapse; font-size: 14px; } #floorTable td, #floorTable th { border: 1px solid #2a3544; padding: 4px 8px; }
   #faceVer { position: absolute; top: 14px; left: 14px; color: #44525f; font: 12px sans-serif; pointer-events: none; }
   #faceStat { position: absolute; top: 12px; right: 12px; max-width: 62vw; display: flex; flex-direction: column; align-items: flex-end; color: #8ba0b8; font: 600 14px/1.25 sans-serif; text-align: right; pointer-events: none; }
   #faceIcon { font-size: 40px; line-height: 1.15; } #faceStat.ask { color: #ffd479; font-size: 17px; } #faceStat.ask #faceIcon { font-size: 60px; animation: bob 1s infinite; }
@@ -204,6 +205,13 @@
   </div>
   <div id="poseState" class="dim"></div>
   <div id="toyState" class="dim"></div>
+  <div id="floorBox" hidden>
+    <div id="floorState" class="dim"></div>
+    <div class="dim">Ustaw robota przodem do rzeczy, zmierz odległość od <b>przodu robota</b> i dotknij jej tutaj:</div>
+    <div><select id="floorWhat"><option>ściana</option><option>kanapa</option><option>krzesło</option><option>stół</option><option>szafka</option><option>dywan (brak przeszkody)</option><option>szyba</option><option>inne</option></select>
+    <button data-cm="15">15</button><button data-cm="30">30</button><button data-cm="60">60</button><button data-cm="100">100</button><button data-cm="150">150 cm</button></div>
+    <div id="floorInfo" class="dim"></div><table id="floorTable"></table>
+  </div>
   <div class="views aronly" style="grid-template-columns:1.6fr 1fr">
     <canvas id="map" width="320" height="320"></canvas>
     <canvas id="thumb" width="240" height="320"></canvas>
@@ -258,6 +266,7 @@
     <button data-panel="prog">🧩 Zaprogramuj kotka</button>
     <button data-panel="rec">🎙️ Nagrywanie</button>
     <button id="btnPose">🦴 Test póz</button>
+    <button id="btnFloor">🧱 Test podłogi</button>
     <button id="btnToy">🧸 Test zabawek (szybki)</button>
     <button id="btnToyS">🧸 Test zabawek (dokładny)</button>
     <button data-cmd="where">Gdzie jesteś?</button>
@@ -368,6 +377,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.11.0"></script>
+<script type="module" src="js/app.js?v=0.11.1"></script>
 </body>
 </html>

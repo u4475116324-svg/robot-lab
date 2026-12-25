@@ -1,24 +1,26 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.11.0";
-import { GridMap } from "./map.js?v=0.11.0";
-import { TurnModel } from "./turn.js?v=0.11.0";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.11.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.11.0";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.11.0";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.11.0";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.11.0";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.11.0";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice } from "./play.js?v=0.11.0";
-import { StallGuard } from "./stall.js?v=0.11.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.11.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.11.1";
+import { corridorFront } from "./hidemap.js?v=0.11.1";
+import { GridMap } from "./map.js?v=0.11.1";
+import { TurnModel } from "./turn.js?v=0.11.1";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.11.1";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.11.1";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.11.1";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.11.1";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.11.1";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.11.1";
+import { floorEdge, groundAt, median, NOSE } from "./floor.js?v=0.11.1";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice } from "./play.js?v=0.11.1";
+import { StallGuard } from "./stall.js?v=0.11.1";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.11.1";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.11.0";
+const VERSION = "0.11.1";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -432,6 +434,7 @@ function doCommand(intent, arg) {
   if (intent === "feed") { if (!faceOn) showFace(true); return react(pet.feed(performance.now())); }
   // po zabawie z pozami głębia dopiero się wczytuje: bez niej robot nie widzi przeszkód, więc jazda poczeka
   if (intent === "stop") laterCmd = null; else if (running && !depth && DRIVES.has(intent)) { poseTest = wantPose = false; setToys(null); $("#btnPose").classList.remove("on"); $("#poseState").textContent = ""; laterCmd = { intent, arg, t: performance.now() }; return say("Chwileczkę, już się zbieram."); }
+  if (floorTest && DRIVES.has(intent)) setFloorTest(false);
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (intent === "face") { showFace(true); return; }
@@ -634,7 +637,7 @@ async function startCameraMode() {
         if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), want: game.phase === "ask" ? game.move : null, ok: game.phase === "ask" ? lastPeople.map((k) => doesPose(k, game.move)) : null, p: lastPeople.map((k) => [...poses(k).set].join("+")), ...(cycle % 15 === 0 ? { k: lastPeople.slice(0, 2).map((k) => k.map((q) => [Math.round(q[0]), Math.round(q[1]), +q[2].toFixed(1)])) } : {}) }); } }
         detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
         lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab;
-        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state)) || brain.state === "hide") {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
+        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state)) || brain.state === "hide" || floorTest) {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
             applyBrainConfig(); const z = frameFit(d, yawAtGrab, tAtGrab); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
@@ -646,9 +649,10 @@ async function startCameraMode() {
           }
         }
       } else await sleep(100);   // VLM myśli – oddajemy mu GPU
+      if (floorTest && segModel && !mind.busy) await floorStep(bmp);
     } catch (e) { if (running) showErr("liczenie: " + (e.message || e)); bmp.close(); break; }
     bmp.close(); cycle++;
-    { const w = paceMs({ state: brain.state, phase: game && game.phase, pose: !!poseNet, poseTest, asleep: pet.asleep && faceOn }) - (performance.now() - tAtGrab); if (w > 4) await sleep(w); }   // odpoczynek między klatkami: telefon mniej się grzeje
+    { const w = paceMs({ state: brain.state, phase: game && game.phase, pose: !!poseNet, poseTest, toys: floorTest, asleep: pet.asleep && faceOn }) - (performance.now() - tAtGrab); if (w > 4) await sleep(w); }   // odpoczynek między klatkami: telefon mniej się grzeje
     await nextFrame();
   }
   clearInterval(ctl);
@@ -713,7 +717,7 @@ async function loadSegModel() {
   for (const dtype of ["fp16", "fp32"]) { try { model = await TJS.AutoModelForSemanticSegmentation.from_pretrained(id, { device: "webgpu", dtype }); break; } catch (e) { err = e; } }
   if (!model) throw err;
   const lab = model.config.id2label || {}, idOf = (n) => Number(Object.keys(lab).find((k) => lab[k] === n));
-  return { TJS, model, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
+  return { TJS, model, labels: lab, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
 }
 // ImageData -> siatka klas (rozmiar zaokrąglony do wielokrotności 32, normalizacja ImageNet)
 async function segment(img) {
@@ -944,13 +948,42 @@ function drawPosePanel(x, W, H) {
   if (ask) { line(game.trick ? "podstęp – nie robić" : "ma być", 112, 13, "#8ba0b8"); line(POSES[game.move].icon, 160, 42, "#fff"); const ok = big && doesPose(big, game.move); line(ok ? "ZALICZONE" : "jeszcze nie", 184, 15, ok ? "#3ddc84" : "#ff8a80"); }
   x.textAlign = "start";
 }
+/* ---------- test podłogi: odległość z głębi i z segmentacji obok siebie, bez wpływu na jazdę ---------- */
+const FLOOR_PL = { wall: "ściana", sofa: "kanapa", chair: "krzesło", armchair: "fotel", table: "stół", cabinet: "szafka", door: "drzwi", bed: "łóżko", "windowpane": "okno", person: "człowiek", cushion: "poduszka", curtain: "zasłona", wardrobe: "szafa", shelf: "półka" };
+let floorTest = false, floorBusy = false, floorRes = null, floorTake = null, floorRows = [];
+async function setFloorTest(on) {
+  if (!on) { floorTest = false; floorTake = null; floorRes = null; $("#btnFloor").classList.remove("on"); $("#floorBox").hidden = true; return; }
+  if (floorBusy) return; if (!running) return say("Najpierw naciśnij Start bez mapy."); if (game || !calm()) return say("Najpierw mnie zatrzymaj.");
+  setToys(null); if (poseTest) { poseTest = wantPose = false; $("#btnPose").classList.remove("on"); $("#poseState").textContent = ""; }
+  floorBusy = true; $("#floorBox").hidden = false; $("#floorState").textContent = "wczytuję model podłogi (za pierwszym razem trzeba go pobrać)…";
+  try { if (!segModel) { const m = await loadSegModel(); if (!running) { m.model.dispose(); return; } segModel = m; } floorTest = true; $("#btnFloor").classList.add("on"); log("floor-test", { on: true, size: settings.segSize }); }
+  catch (e) { $("#floorState").textContent = "Nie udało się wczytać modelu podłogi: " + (e.message || e); log("seg-error", { err: String(e.message || e).slice(0, 200) }); } finally { floorBusy = false; }
+}
+let segCtx = null;
+async function floorStep(bmp) {
+  const H = Number(settings.segSize) || 256, W = Math.round((H * 0.75) / 32) * 32; if (!segCtx || segCtx.canvas.width !== W || segCtx.canvas.height !== H) segCtx = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+  segCtx.drawImage(bmp, 0, 0, W, H); const t0 = performance.now(), sg = await segment(segCtx.getImageData(0, 0, W, H)), ms = performance.now() - t0; if (!floorTest) return;
+  const cam = { camHeight: brain.cfg.camHeight, tiltDeg: brain.cfg.tiltDeg, vfovDeg: brain.cfg.vfovDeg, aspect: bmp.width / bmp.height }, half = brain.cfg.robotW / 2 + 0.02, r = floorEdge(sg.cls, sg.lw, sg.lh, segModel.floorIds, cam, half);
+  const D = lastDepthFrame, dep = D && performance.now() - D.t < 10000 ? corridorFront(D.pts, half, 1.0) : null, touchD = dep != null && D.pts.minF && dep < D.pts.minF * 0.97;
+  // co stoi na wprost: najczęstsza klasa tuż nad krawędzią podłogi w środkowych kolumnach
+  const cnt = {}; for (const q of r.cols) if (Math.abs(q.u - 0.5) < 0.15 && Number.isFinite(q.F)) { const j = Math.max(0, Math.min(sg.lh - 1, Math.round(q.v * sg.lh) - 2)), c = sg.cls[j * sg.lw + Math.floor(q.u * sg.lw)]; cnt[c] = (cnt[c] || 0) + 1; } const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0], what = top ? segModel.labels[top[0]] || "?" : null;
+  floorRes = { sg, r, dep, touchD, what, ms }; const sh = (x, touch) => (x == null ? "brak" : touch ? "bardzo blisko (nie zmierzę)" : Number.isFinite(x) ? `${Math.max(0, Math.round((x - NOSE) * 100))} cm` : "wolno");
+  $("#floorState").textContent = `od przodu robota: głębia ${sh(dep, touchD)} · podłoga ${sh(r.front, r.touch)}${what ? ` (${FLOOR_PL[what.split(";")[0]] || what.split(";")[0]})` : ""} · podłoga ${Math.round(ms)} ms, głębia ${Math.round(depthMs)} ms${r.minF ? ` · bliżej niż ${Math.max(0, Math.round((r.minF - NOSE) * 100))} cm podłogi nie widać` : ""}`;
+  if (floorTake) {
+    const k = floorTake; k.d.push(touchD ? 0 : dep); k.s.push(r.touch ? 0 : r.front); $("#floorInfo").textContent = `mierzę… ${k.d.length} z 6`;
+    if (k.d.length >= 6) { floorTake = null; const d = median(k.d), f = median(k.s), cm = (x) => (x == null ? "–" : x === 0 ? "za blisko" : Number.isFinite(x) ? Math.round((x - NOSE) * 100) : "wolno");
+      floorRows.push([k.what, k.cm, cm(d), cm(f)]); $("#floorInfo").textContent = "Zapisane. Przestaw robota i zmierz następną odległość."; drawFloorRows();
+      log("floor-sample", { what: k.what, cm: k.cm, depth: d === Infinity ? "inf" : d && +d.toFixed(3), seg: f === Infinity ? "inf" : f && +f.toFixed(3), all: [k.d.map((x) => (x == null || !Number.isFinite(x) ? null : +x.toFixed(2))), k.s.map((x) => (Number.isFinite(x) ? +x.toFixed(2) : null))], minF: r.minF && +r.minF.toFixed(2), tilt: +cam.tiltDeg.toFixed(1), h: cam.camHeight, share: +r.share.toFixed(2), cls: what, ms: [Math.round(ms), Math.round(depthMs)], size: H, edge: r.cols.filter((_, i) => i % 2 === 0).map((q) => +q.v.toFixed(2)) }); } }
+}
+function drawFloorRows() { const T = $("#floorTable"); T.textContent = ""; if (!floorRows.length) return; for (const row of [["co", "miarka", "głębia", "podłoga"], ...floorRows.slice(-12)]) { const tr = document.createElement("tr"); for (const x of row) { const td = document.createElement(row[0] === "co" ? "th" : "td"); td.textContent = x; tr.append(td); } T.append(tr); } }
+$("#btnFloor").onclick = () => setFloorTest(!floorTest); for (const b of document.querySelectorAll("[data-cm]")) b.onclick = () => { if (!floorTest || floorTake) return; floorTake = { what: $("#floorWhat").value, cm: Number(b.dataset.cm), d: [], s: [] }; $("#floorInfo").textContent = "mierzę… 0 z 6"; };
 async function startGame(kind = "babajaga") {
   if (game) return; if (arRunning || handMode) return say("Bawię się bez AR. Naciśnij Stop i zacznij od nowa.");
   brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); if (!faceOn) showFace(true);
   if (!running) { $("#faceMsg").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!running && i > 5 && !$("#btnStart").disabled) return; } await sleep(1200); }
   if (game || !running) return;
   if (kind === "babajagaback" && !canTurn()) { kind = "babajaga"; log("game", { ev: "no-motors" }); }   // bez silników albo żyroskopu nie ma jak się odwrócić
-  setToys(null); closePanels();
+  setToys(null); setFloorTest(false); closePanels();
   if (kind === "kotekmowi") {
     $("#faceMsg").textContent = "Chwileczkę, przygotowuję zabawę…"; poseTest = false;
     if (!(await usePose()) || game) { const bad = !!poseErr; if (!game) wantPose = false; $("#faceMsg").textContent = ""; if (bad) say("Nie udało się wczytać tej zabawy."); return; }
@@ -1013,7 +1046,7 @@ async function runProg() {
   progBusy = true; drawProg();
   try {
     if (!running) { $("#progInfo").textContent = "Chwileczkę, otwieram oczy…"; startCameraMode(); for (let i = 0; i < 600 && !running; i++) { await sleep(100); if (!running && i > 5 && !$("#btnStart").disabled) return; } }
-    poseTest = wantPose = false; setToys(null); for (let i = 0; i < 300 && running && !depth; i++) await sleep(100);   // jazda dopiero z działającą głębią
+    poseTest = wantPose = false; setToys(null); setFloorTest(false); for (let i = 0; i < 300 && running && !depth; i++) await sleep(100);   // jazda dopiero z działającą głębią
     if (!canTurn()) return say("Do programu potrzebuję silników i żyroskopu. Podłącz Pico."); if ($("#prog").hidden || !depth) return;
     brain.startProgram(steps, performance.now(), sensors.yaw); progRun = brain.pg; progRun.said = -1; pet.wake(performance.now()); log("program", { steps: steps.join("") });
   } finally { progBusy = false; progKey = ""; drawProg(); }
@@ -1294,7 +1327,7 @@ function stopAll() {
   cleanup();
 }
 async function cleanup() {
-  running = false; wantPose = false; poseTest = false; setToys(null); try { toyNet && toyNet.free(); } catch {} toyNet = null; toyLoaded = null; laterCmd = null; lastPeople = []; $("#poseState").textContent = ""; $("#btnPose").classList.remove("on"); try { poseNet && poseNet.free(); } catch {} poseNet = null;
+  running = false; wantPose = false; poseTest = false; setFloorTest(false); setToys(null); try { toyNet && toyNet.free(); } catch {} toyNet = null; toyLoaded = null; laterCmd = null; lastPeople = []; $("#poseState").textContent = ""; $("#btnPose").classList.remove("on"); try { poseNet && poseNet.free(); } catch {} poseNet = null;
   saveMap();
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
@@ -1361,6 +1394,11 @@ function drawLoop() {
     if (wantToy) {
       ctx.strokeStyle = ctx.fillStyle = "#ff9ff3"; for (const b of lastToys) { ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy); ctx.fillText(`${TOY_PL[b.cls]} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6)); }
       if (toyNet) $("#toyState").textContent = `model ${Math.round(toyMs)} ms · ${lastToys.length ? lastToys.map((b) => `${TOY_PL[b.cls]} ${Math.round(b.conf * 100)}%`).join(", ") : "nic nie rozpoznaję"}`;
+    }
+    if (floorTest && floorRes) {   // zielone = podłoga według segmentacji, czerwona linia = gdzie się kończy, żółta = gdzie głębia widzi przeszkodę
+      const { sg, r, dep } = floorRes, w = ov.width / sg.lw, h = ov.height / sg.lh; ctx.fillStyle = "rgba(61,220,132,.28)"; for (let j = 0; j < sg.lh; j++) for (let i = 0; i < sg.lw; i++) if (segModel && segModel.floorIds.has(sg.cls[j * sg.lw + i])) ctx.fillRect(i * w, j * h, w + 0.5, h + 0.5);
+      ctx.strokeStyle = "#ff5c5c"; ctx.beginPath(); r.cols.forEach((q, i) => (i ? ctx.lineTo(q.u * ov.width, q.v * ov.height) : ctx.moveTo(q.u * ov.width, q.v * ov.height))); ctx.stroke();
+      if (dep != null && Number.isFinite(dep)) { let y = null; const cam = { camHeight: brain.cfg.camHeight, tiltDeg: brain.cfg.tiltDeg, vfovDeg: brain.cfg.vfovDeg }; for (let v = 1; v > 0.4; v -= 0.005) { const g = groundAt(0.5, v, cam); if (g && g.F >= dep) { y = v; break; } } if (y != null) { ctx.strokeStyle = "#ffd479"; ctx.beginPath(); ctx.moveTo(ov.width * 0.25, y * ov.height); ctx.lineTo(ov.width * 0.75, y * ov.height); ctx.stroke(); } }
     }
     if (poseTest || poseNet) {   // test póz i „Kotek mówi”: szkielet, nazwa pozy i czas modelu na podglądzie
       ctx.strokeStyle = ctx.fillStyle = "#ffd479";

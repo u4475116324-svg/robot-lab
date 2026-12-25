@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { floorEdge, groundAt, median, NOSE } from "../js/floor.js";
+let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
+const W = 48, H = 64, FL = new Set([3]), cam = { camHeight: 0.25, tiltDeg: 5, vfovDeg: 65, aspect: 0.75 };
+// maska: podłoga poza prostokątami { F, X0, X1 } (stojącymi na podłodze w odległości F od obiektywu)
+const mask = (B, c = cam, holes = 0) => { const m = new Uint8Array(W * H); for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const u = (i + 0.5) / W, v = (j + 0.5) / H, g = groundAt(u, v, c); let k = g ? 3 : 0; for (const b of B) { const s = b.F * Math.tan((c.vfovDeg * Math.PI) / 360) * 0.75 / Math.cos(c.tiltDeg * Math.PI / 180), X = (2 * u - 1) * s; if (X > b.X0 && X < b.X1 && (!g || g.F > b.F)) k = 7; } m[j * W + i] = k; } for (let q = 0; q < holes; q++) m[((q * 7919) % (W * H))] = 0; return m; };
+t("ściana: odległość z geometrii zgadza się z prawdziwą", () => { for (const F of [0.5, 0.7, 1, 1.5]) { const r = floorEdge(mask([{ F, X0: -5, X1: 5 }]), W, H, FL, cam); assert.ok(Math.abs(r.front - F) < 0.03 + 0.06 * F * F, F + " -> " + r.front.toFixed(2)); assert.ok(!r.touch); } });
+t("ściana bliżej, niż widać podłogę: „bardzo blisko”, a nie zmyślona liczba", () => { const r = floorEdge(mask([{ F: 0.3, X0: -5, X1: 5 }]), W, H, FL, cam); assert.ok(r.touch); assert.ok(r.minF > 0.4 && r.minF < 0.55, String(r.minF)); });
+t("wolna podłoga i rzecz obok pasa robota nie zatrzymują; pojedyncze dziury w masce też nie", () => { assert.ok(floorEdge(mask([]), W, H, FL, cam).front > 3); assert.ok(floorEdge(mask([{ F: 0.8, X0: 0.2, X1: 1 }]), W, H, FL, cam).front > 3); assert.ok(floorEdge(mask([], cam, 25), W, H, FL, cam).front > 3); assert.ok(floorEdge(mask([{ F: 0.8, X0: -0.06, X1: 0.06 }]), W, H, FL, cam).front < 0.95); });
+t("błąd pochylenia o 1° przesuwa wynik mało z bliska, a dużo z daleka", () => { const e = (F) => Math.abs(floorEdge(mask([{ F, X0: -5, X1: 5 }]), W, H, FL, { ...cam, tiltDeg: 6 }).front - F); assert.ok(e(0.5) < 0.06 && e(2) > 0.1); });
+t("wyrenderowana szafka 0,70 m (kamera 25 cm, 5° w górę): podstawa na 0,86 wysokości kadru", () => { const g = groundAt(0.5, 0.86, cam); assert.ok(Math.abs(g.F - 0.7) < 0.02, String(g.F)); });
+t("mediana pomiarów, przód robota przed obiektywem", () => { assert.equal(median([3, null, 1, 2]), 2); assert.equal(median([]), null); assert.equal(NOSE, 0.07); });
+console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);
