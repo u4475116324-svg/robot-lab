@@ -205,6 +205,7 @@
   </div>
   <div id="poseState" class="dim"></div>
   <div id="toyState" class="dim"></div>
+  <div id="segState" class="dim"></div>
   <div id="floorBox" hidden>
     <div id="floorState" class="dim"></div>
     <div class="dim">Ustaw robota przodem do rzeczy, zmierz odległość od <b>przodu robota</b> i dotknij jej tutaj:</div>
@@ -253,6 +254,8 @@
     <button data-cmd="chase">Goń kota</button>
     <button data-cmd="hide">Chowaj się</button>
     <button data-cmd="explore">Zwiedzaj</button>
+    <button data-cmd="room">🚪 Do innego pokoju</button>
+    <button data-cmd="exploreroom">Zwiedź ten pokój</button>
     <button data-cmd="look">Co widzisz?</button>
     <button data-cmd="stop" class="danger">STOP</button>
   </div>
@@ -266,6 +269,7 @@
     <button data-panel="prog">🧩 Zaprogramuj kotka</button>
     <button data-panel="rec">🎙️ Nagrywanie</button>
     <button id="btnPose">🦴 Test póz</button>
+    <button id="btnSeg">🟩 Jazda z segmentacją (test)</button>
     <button id="btnFloor">🧱 Test podłogi</button>
     <button id="btnToy">🧸 Test zabawek (szybki)</button>
     <button id="btnToyS">🧸 Test zabawek (dokładny)</button>
@@ -274,7 +278,7 @@
     <button id="btnUndoMap" class="aronly">↶ Cofnij mapę (~10 s)</button>
   </div>
   <div id="mindState"></div>
-  <div class="dim" style="margin-top:6px">Głosem: „chodź” (przyjeżdża i idzie za Tobą, aż powiesz „stop”), „szukaj mnie”, „goń kota”, „chowaj się”, „zwiedzaj”, „co widzisz?”, „stop”, „cześć”, „jakie znasz zabawy?”, „w co się bawimy?” (losuje),
+  <div class="dim" style="margin-top:6px">Głosem: „chodź” (przyjeżdża i idzie za Tobą, aż powiesz „stop”), „szukaj mnie”, „goń kota”, „chowaj się”, „zwiedzaj”, „jedź do innego pokoju”, „zwiedź ten pokój”, „co widzisz?”, „stop”, „cześć”, „jakie znasz zabawy?”, „w co się bawimy?” (losuje),
     <b>„to jest kuchnia”</b> (zapamiętuje miejsce), <b>„jedź do kuchni”</b>, „wracaj do bazy”, „gdzie jesteś?”, „jedź prosto”, „w lewo”, „w prawo”, „obróć się”.
     <b>Zatrzymanie: dotknij ekranu gdziekolwiek poza przyciskami</b> (także na mordce) – działa zawsze, nawet gdy silniki zagłuszają głos.</div>
 </section>
@@ -377,6 +381,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.11.1"></script>
+<script type="module" src="js/app.js?v=0.12.0"></script>
 </body>
 </html>

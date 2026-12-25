@@ -1,26 +1,26 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints } from "./brain.js?v=0.11.1";
-import { corridorFront } from "./hidemap.js?v=0.11.1";
-import { GridMap } from "./map.js?v=0.11.1";
-import { TurnModel } from "./turn.js?v=0.11.1";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.11.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.11.1";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.11.1";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.11.1";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.11.1";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.11.1";
-import { floorEdge, groundAt, median, NOSE } from "./floor.js?v=0.11.1";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice } from "./play.js?v=0.11.1";
-import { StallGuard } from "./stall.js?v=0.11.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.11.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.12.0";
+import { corridorFront } from "./hidemap.js?v=0.12.0";
+import { GridMap } from "./map.js?v=0.12.0";
+import { TurnModel } from "./turn.js?v=0.12.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.12.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.12.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.12.0";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.12.0";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.12.0";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.12.0";
+import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust } from "./floor.js?v=0.12.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice } from "./play.js?v=0.12.0";
+import { StallGuard } from "./stall.js?v=0.12.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.12.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.11.1";
+const VERSION = "0.12.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -81,14 +81,14 @@ function bindSettings() {
 // poprawkę z podłogi, której odległość znamy z wysokości i pochylenia kamery (floorFit). Bez podłogi w kadrze: poprawka sprzed chwili.
 const FIT_KEY = "robot-depth-fit", fits = new FitTracker(); try { const f = JSON.parse(localStorage.getItem(FIT_KEY)); if (f && f.b > 0) fits.prior = f; } catch {}
 let floorSeen = 0, floorAll = 0, depthLogAt = 0, depthLogN = 0;
-function frameFit(d, yaw, t) {
-  const x = floorFit(d.depth, d.width, d.height, d.depth_range, brain.cfg), z = fits.next(x, yaw, t); floorAll++; if (x) floorSeen++;
+function frameFit(d, yaw, t, seg = null) {   // seg: poprawka z pikseli podłogi według segmentacji (pewniejsza)
+  let x = floorFit(d.depth, d.width, d.height, d.depth_range, brain.cfg); const u = seg && seg(x); if (u && u.fit) x = { ...u.fit, cols: x ? x.cols : 0.3 }; const z = fits.next(x, yaw, t); floorAll++; if (x) floorSeen++;
   if (floorAll % 40 === 0) { log("floor", { seen: floorSeen, of: floorAll, a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), tilt: sensors.tiltDeg && +sensors.tiltDeg.toFixed(1) }); if (x) localStorage.setItem(FIT_KEY, JSON.stringify({ a: x.a, b: x.b })); }
   return { ...z, floor: !!x };
 }
 // opcja: małe mapy głębi (36×48, bez zdjęć) w logu – do strojenia na prawdziwym mieszkaniu
 function logDepthFrame(d, z, yaw) {
-  const now = performance.now(); if (!settings.logDepth || now - depthLogAt < 700 || depthLogN > 350 || !/hide|find|come|chase/.test(brain.state)) return;
+  const now = performance.now(); if (!settings.logDepth || now - depthLogAt < 700 || depthLogN > 350 || !(/hide|find|come|chase/.test(brain.state) || (segNav && brain.state === "explore"))) return;
   depthLogAt = now; depthLogN++; let b = ""; for (let y = 0; y < 48; y++) for (let x = 0; x < 36; x++) b += String.fromCharCode(d.depth[(Math.floor((y + 0.5) * d.height / 48) * d.width + Math.floor((x + 0.5) * d.width / 36)) * 4]);
   log("depth", { w: 36, h: 48, range: d.depth_range.map((v) => +v.toFixed(3)), a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), sure: z.sure, yaw: +yaw.toFixed(1), tilt: +brain.cfg.tiltDeg.toFixed(1), z: btoa(b) });
 }
@@ -124,6 +124,8 @@ function feedFrom(type, e) {
     case "stall": return feed(`silniki pracują, a robot ${e.kind === "turn" ? "się nie obraca" : "nie jedzie"} – cofam (${e.n}. raz)`, true);
     case "hide": switch (e.ev) {
       case "explore": return e.goal ? feed(`przystanek ${e.stops}: jadę obejrzeć miejsce ${m1(e.len)} m stąd`) : feed("nie widzę już nieznanych miejsc");
+      case "door": return feed(`widzę przejście szerokie na ${Math.round(e.w * 100)} cm`);
+      case "room": return feed(e.ok ? `inny pokój: widzę ${m1(e.m2)} m² podłogi za progiem` : "to nie był inny pokój, szukam dalej");
       case "explore-end": return feed(`zwiedzanie: ${e.area} m² podłogi, ${e.stops} przystanków, ${Math.round(e.sec / 60)} min`);
       case "hide-retreat": return feed("za ciasno, wycofuję się swoim śladem", true);
       case "hide-start": return feed("rozglądam się za kryjówką");
@@ -418,10 +420,10 @@ async function runMind(task, { forBrain = false } = {}) {
 
 /* ---------- komendy ---------- */
 function currentPose() { return arRunning && lastPose ? lastPose : null; }
-const DRIVES = new Set(["come", "find", "chase", "hide", "explore", "goto", "forward", "back", "left", "right", "turn", "left90", "right90", "dance", "spin", "spinRight", "trick", "greet"]);
-let laterCmd = null;
+const DRIVES = new Set(["come", "find", "chase", "hide", "explore", "exploreroom", "room", "goto", "forward", "back", "left", "right", "turn", "left90", "right90", "dance", "spin", "spinRight", "trick", "greet"]);
+let laterCmd = null, segTried = false, segAsk = 0;   // segAsk: „stop”, dotyk albo inna komenda w czasie wczytywania modelu odwołuje jazdę
 function doCommand(intent, arg) {
-  log("command", { intent, arg });
+  log("command", { intent, arg }); segAsk++;
   if (game) { if (intent === "stop") { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); endGame("Koniec zabawy."); } return; }   // w grze robot nie jeździ: działa tylko „stop” i dotyk
   if (intent === "babajaga" || intent === "babajagaback" || intent === "dancestop" || intent === "kotekmowi") return startGame(intent);
   if (intent === "play") return startGame(drawGame(lastGame, Math.random, canTurn()));
@@ -435,6 +437,8 @@ function doCommand(intent, arg) {
   // po zabawie z pozami głębia dopiero się wczytuje: bez niej robot nie widzi przeszkód, więc jazda poczeka
   if (intent === "stop") laterCmd = null; else if (running && !depth && DRIVES.has(intent)) { poseTest = wantPose = false; setToys(null); $("#btnPose").classList.remove("on"); $("#poseState").textContent = ""; laterCmd = { intent, arg, t: performance.now() }; return say("Chwileczkę, już się zbieram."); }
   if (floorTest && DRIVES.has(intent)) setFloorTest(false);
+  // „do innego pokoju” i „zwiedź pokój” jeżdżą na segmentacji: najpierw wczytaj model, potem rusz (gdy się nie uda, jedź na samej głębi)
+  if (running && !segNav && (intent === "room" || intent === "exploreroom") && !segTried) { segTried = true; const at = segAsk; say("Chwileczkę, przygotowuję się."); setSegNav(true).then(() => { if (running && at === segAsk) doCommand(intent, arg); }); return; }
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (intent === "face") { showFace(true); return; }
@@ -602,6 +606,7 @@ async function startCamera() {
   video.srcObject = stream; await video.play();
   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
 }
+let lastRes0 = null;   // ostatni wynik detekcji (w zwiedzaniu z segmentacją liczony co drugą klatkę)
 const smallCtx = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(48, 64).getContext("2d", { willReadFrequently: true }) : null;
 async function startCameraMode() {
   if (running || arRunning) return;
@@ -633,15 +638,19 @@ async function startCameraMode() {
           if (lastToys.length && cycle % 6 === 0) log("toys", { m: toyLoaded, ms: Math.round(toyMs), d: lastToys.slice(0, 6).map((b) => [TOY_PL[b.cls], +b.conf.toFixed(2), Math.round(b.y2 - b.y1)]) });
           bmp.close(); cycle++; await sleep(Math.max(0, 150 - (performance.now() - tAtGrab))); await nextFrame(); continue;
         }
-        const r = await (poseNet ? poseNet.predict(bmp, { conf: 0.4 }) : detect(det, bmp));
+        const drives = !!depth && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state), nav = segNav && segModel && drives;
+        // w zwiedzaniu ludzi szukamy co drugą klatkę: szybciej przychodzi obraz podłogi
+        const skip = nav && brain.state === "explore" && cycle % 2 === 1 && lastRes0, r = skip ? lastRes0 : await (poseNet ? poseNet.predict(bmp, { conf: 0.4 }) : detect(det, bmp)); lastRes0 = poseNet ? null : r;
         if (poseNet) { poseMs = r.speed.inference; lastPeople = (r.keypoints || []).map((k) => k.points); if (game && game.persons) { game.persons(lastPeople, performance.now()); react(game.take()); if (cycle % 5 === 0) log("pose", { n: lastPeople.length, ms: Math.round(poseMs), want: game.phase === "ask" ? game.move : null, ok: game.phase === "ask" ? lastPeople.map((k) => doesPose(k, game.move)) : null, p: lastPeople.map((k) => [...poses(k).set].join("+")), ...(cycle % 15 === 0 ? { k: lastPeople.slice(0, 2).map((k) => k.map((q) => [Math.round(q[0]), Math.round(q[1]), +q[2].toFixed(1)])) } : {}) }); } }
-        detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
-        lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab;
-        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state)) || brain.state === "hide" || floorTest) {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
+        if (!skip) { detMs = r.speed.inference; srcW = r.width || bmp.width; srcH = r.height || bmp.height; lastBoxes = r.boxes;
+        lastDets = toDets(r.boxes, srcW, srcH).map((d) => ({ ...d, yaw: yawAtGrab })); detSeq++; camDetAt = tAtGrab; }
+        if (!depth) { /* zabawa z pozami */ } else if ((cycle % 2 === 0 && !game && !/^(idle|hidden|turnTo|sway)$/.test(brain.state)) || nav || brain.state === "hide" || floorTest) {   // przy chowaniu głębia w każdym cyklu – z niej powstaje mapa
           const d = await depth.predict(bmp, { colormap: "gray", depthViz: "metric" }); depthMs = d.speed.inference;
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
-            applyBrainConfig(); const z = frameFit(d, yawAtGrab, tAtGrab); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
-            const sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg), raw = sc.front;
+            applyBrainConfig(); const q = nav && segNav ? await segFrame(bmp) : null; let use = null;
+            const z = frameFit(d, yawAtGrab, tAtGrab, q && segNav ? (x) => (use = segFuse(q, d, x)) : null); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
+            let sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); if (use) { const F = fusePts(z.sure ? sc : null, q.r, q.cam); sc = scanPts(F.pts, F.weak, (brain.cfg.hfovDeg * Math.PI) / 180, brain.cfg); if (q.r.share > 0.04) z.sure = true; }
+            if (q && segNav) segLog(q, z, !!use); const raw = sc.front;
             if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
             prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
             const half = brain.cfg.hfovDeg / 2, people = r.boxes.filter((b) => b.cls === CLS.person || b.cls === CLS.cat).map((b) => ({ az: ((b.x1 + b.x2) / srcW - 1) * half, half: ((b.x2 - b.x1) / srcW) * half }));
@@ -717,7 +726,7 @@ async function loadSegModel() {
   for (const dtype of ["fp16", "fp32"]) { try { model = await TJS.AutoModelForSemanticSegmentation.from_pretrained(id, { device: "webgpu", dtype }); break; } catch (e) { err = e; } }
   if (!model) throw err;
   const lab = model.config.id2label || {}, idOf = (n) => Number(Object.keys(lab).find((k) => lab[k] === n));
-  return { TJS, model, labels: lab, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)) };
+  return { TJS, model, labels: lab, floorIds: new Set([idOf("floor"), idOf("rug")].filter((x) => x >= 0)), ground: new Set(["floor", "rug", "earth", "road", "sidewalk", "path"].map(idOf).filter((x) => x >= 0)) };   // ground: z wysokości kota kafelki bywają „chodnikiem”, w domu to zawsze podłoga
 }
 // ImageData -> siatka klas (rozmiar zaokrąglony do wielokrotności 32, normalizacja ImageNet)
 async function segment(img) {
@@ -959,11 +968,32 @@ async function setFloorTest(on) {
   try { if (!segModel) { const m = await loadSegModel(); if (!running) { m.model.dispose(); return; } segModel = m; } floorTest = true; $("#btnFloor").classList.add("on"); log("floor-test", { on: true, size: settings.segSize }); }
   catch (e) { $("#floorState").textContent = "Nie udało się wczytać modelu podłogi: " + (e.message || e); log("seg-error", { err: String(e.message || e).slice(0, 200) }); } finally { floorBusy = false; }
 }
+/* ---------- jazda z segmentacją (test): podłoga z segmentacji + wysokości z głębi, decyzje jak dotąd ---------- */
+let segNav = false, segBusy = false, segT = 0, segMs = 0, segRes = null, segBad = 0, segN = 0;
+async function setSegNav(on) {
+  if (!on) { segNav = false; segRes = null; lastScan = null; lastDepthFrame = null; $("#btnSeg").classList.remove("on"); $("#segState").textContent = ""; log("seg-nav", { on: false }); return false; }
+  if (segNav) return true; if (segBusy) return false; if (!running) { say("Najpierw naciśnij Start bez mapy."); return false; }
+  segBusy = true; $("#segState").textContent = "wczytuję model podłogi (za pierwszym razem trzeba go pobrać)…";
+  try { if (!segModel) { const m = await loadSegModel(); if (!running) { m.model.dispose(); return false; } segModel = m; } segNav = true; segBad = segN = 0; $("#btnSeg").classList.add("on"); $("#segState").textContent = "jazda z segmentacją włączona"; log("seg-nav", { on: true, size: settings.segSize }); return true; }
+  catch (e) { $("#segState").textContent = "Nie udało się wczytać modelu podłogi: " + (e.message || e); log("seg-error", { err: String(e.message || e).slice(0, 200) }); return false; } finally { segBusy = false; }
+}
 let segCtx = null;
-async function floorStep(bmp) {
+async function segFrame(bmp) {   // klatka -> { sg, r, cam }
   const H = Number(settings.segSize) || 256, W = Math.round((H * 0.75) / 32) * 32; if (!segCtx || segCtx.canvas.width !== W || segCtx.canvas.height !== H) segCtx = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
-  segCtx.drawImage(bmp, 0, 0, W, H); const t0 = performance.now(), sg = await segment(segCtx.getImageData(0, 0, W, H)), ms = performance.now() - t0; if (!floorTest) return;
-  const cam = { camHeight: brain.cfg.camHeight, tiltDeg: brain.cfg.tiltDeg, vfovDeg: brain.cfg.vfovDeg, aspect: bmp.width / bmp.height }, half = brain.cfg.robotW / 2 + 0.02, r = floorEdge(sg.cls, sg.lw, sg.lh, segModel.floorIds, cam, half);
+  segCtx.drawImage(bmp, 0, 0, W, H); const t0 = performance.now(), sg = await segment(segCtx.getImageData(0, 0, W, H)), cam = { camHeight: brain.cfg.camHeight, tiltDeg: brain.cfg.tiltDeg, vfovDeg: brain.cfg.vfovDeg, aspect: bmp.width / bmp.height };
+  segMs = performance.now() - t0; return { sg, cam, r: floorEdge(sg.cls, sg.lw, sg.lh, segModel.ground, cam, brain.cfg.robotW / 2 + 0.02) };
+}
+// połącz z głębią: poprawka skali z pikseli podłogi, potem wspólne punkty; null = segmentacji nie można teraz wierzyć (zostaje sama głębia)
+function segFuse(q, d, x) {
+  segN++; if (!segTrust(q.r, x)) { segBad++; return null; } const f = segFit(d.depth, d.width, d.height, d.depth_range, q.sg.cls, q.sg.lw, q.sg.lh, segModel.ground, brain.cfg); return { fit: f };
+}
+function segLog(q, z, ok) {
+  const now = performance.now(); segRes = { sg: q.sg, r: q.r, t: now }; const F = q.r.front; $("#segState").textContent = `podłoga ${Math.round(segMs)} ms, głębia ${Math.round(depthMs)} ms · ${!ok ? "nie widzę podłogi, jadę na samej głębi" : q.r.touch ? "coś tuż przede mną" : Number.isFinite(F) ? `wolne ${Math.max(0, F - NOSE).toFixed(1).replace(".", ",")} m` : "wolna droga"}`;
+  if (now - segT < 700) return; segT = now; log("seg", { ok, front: Number.isFinite(F) ? +F.toFixed(2) : null, touch: q.r.touch, share: +q.r.share.toFixed(2), ms: [Math.round(segMs), Math.round(depthMs)], sure: z.sure, a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), tilt: +q.cam.tiltDeg.toFixed(1), yaw: Math.round(sensors.yaw), edge: q.r.cols.filter((_, i) => i % 2 === 0).map((c) => Math.round(c.v * 100)) });
+}
+$("#btnSeg").onclick = () => setSegNav(!segNav);
+async function floorStep(bmp) {
+  const { sg, cam, r } = await segFrame(bmp), ms = segMs, half = brain.cfg.robotW / 2 + 0.02, H = Number(settings.segSize) || 256; if (!floorTest) return;
   const D = lastDepthFrame, dep = D && performance.now() - D.t < 10000 ? corridorFront(D.pts, half, 1.0) : null, touchD = dep != null && D.pts.minF && dep < D.pts.minF * 0.97;
   // co stoi na wprost: najczęstsza klasa tuż nad krawędzią podłogi w środkowych kolumnach
   const cnt = {}; for (const q of r.cols) if (Math.abs(q.u - 0.5) < 0.15 && Number.isFinite(q.F)) { const j = Math.max(0, Math.min(sg.lh - 1, Math.round(q.v * sg.lh) - 2)), c = sg.cls[j * sg.lw + Math.floor(q.u * sg.lw)]; cnt[c] = (cnt[c] || 0) + 1; } const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0], what = top ? segModel.labels[top[0]] || "?" : null;
@@ -1327,7 +1357,7 @@ function stopAll() {
   cleanup();
 }
 async function cleanup() {
-  running = false; wantPose = false; poseTest = false; setFloorTest(false); setToys(null); try { toyNet && toyNet.free(); } catch {} toyNet = null; toyLoaded = null; laterCmd = null; lastPeople = []; $("#poseState").textContent = ""; $("#btnPose").classList.remove("on"); try { poseNet && poseNet.free(); } catch {} poseNet = null;
+  running = false; wantPose = false; poseTest = false; setFloorTest(false); if (segNav) setSegNav(false); segTried = false; setToys(null); try { toyNet && toyNet.free(); } catch {} toyNet = null; toyLoaded = null; laterCmd = null; lastPeople = []; $("#poseState").textContent = ""; $("#btnPose").classList.remove("on"); try { poseNet && poseNet.free(); } catch {} poseNet = null;
   saveMap();
   try { wakeLock?.release(); } catch {} wakeLock = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
@@ -1395,9 +1425,9 @@ function drawLoop() {
       ctx.strokeStyle = ctx.fillStyle = "#ff9ff3"; for (const b of lastToys) { ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy); ctx.fillText(`${TOY_PL[b.cls]} ${Math.round(b.conf * 100)}%`, b.x1 * sx + 4, Math.max(18, b.y1 * sy - 6)); }
       if (toyNet) $("#toyState").textContent = `model ${Math.round(toyMs)} ms · ${lastToys.length ? lastToys.map((b) => `${TOY_PL[b.cls]} ${Math.round(b.conf * 100)}%`).join(", ") : "nic nie rozpoznaję"}`;
     }
+    if (segNav && segRes && !floorTest && performance.now() - segRes.t < 2500) drawFloor(ctx, segRes, ov.width, ov.height);
     if (floorTest && floorRes) {   // zielone = podłoga według segmentacji, czerwona linia = gdzie się kończy, żółta = gdzie głębia widzi przeszkodę
-      const { sg, r, dep } = floorRes, w = ov.width / sg.lw, h = ov.height / sg.lh; ctx.fillStyle = "rgba(61,220,132,.28)"; for (let j = 0; j < sg.lh; j++) for (let i = 0; i < sg.lw; i++) if (segModel && segModel.floorIds.has(sg.cls[j * sg.lw + i])) ctx.fillRect(i * w, j * h, w + 0.5, h + 0.5);
-      ctx.strokeStyle = "#ff5c5c"; ctx.beginPath(); r.cols.forEach((q, i) => (i ? ctx.lineTo(q.u * ov.width, q.v * ov.height) : ctx.moveTo(q.u * ov.width, q.v * ov.height))); ctx.stroke();
+      const { dep } = floorRes; drawFloor(ctx, floorRes, ov.width, ov.height);
       if (dep != null && Number.isFinite(dep)) { let y = null; const cam = { camHeight: brain.cfg.camHeight, tiltDeg: brain.cfg.tiltDeg, vfovDeg: brain.cfg.vfovDeg }; for (let v = 1; v > 0.4; v -= 0.005) { const g = groundAt(0.5, v, cam); if (g && g.F >= dep) { y = v; break; } } if (y != null) { ctx.strokeStyle = "#ffd479"; ctx.beginPath(); ctx.moveTo(ov.width * 0.25, y * ov.height); ctx.lineTo(ov.width * 0.75, y * ov.height); ctx.stroke(); } }
     }
     if (poseTest || poseNet) {   // test póz i „Kotek mówi”: szkielet, nazwa pozy i czas modelu na podglądzie
@@ -1413,9 +1443,13 @@ function drawLoop() {
   };
   requestAnimationFrame(step);
 }
+function drawFloor(ctx, { sg, r }, W, H) {
+  const w = W / sg.lw, h = H / sg.lh; ctx.fillStyle = "rgba(61,220,132,.28)"; for (let j = 0; j < sg.lh; j++) for (let i = 0; i < sg.lw; i++) if (segModel && segModel.ground.has(sg.cls[j * sg.lw + i])) ctx.fillRect(i * w, j * h, w + 0.5, h + 0.5);
+  ctx.strokeStyle = "#ff5c5c"; ctx.beginPath(); r.cols.forEach((q, i) => (i ? ctx.lineTo(q.u * W, q.v * H) : ctx.moveTo(q.u * W, q.v * H))); ctx.stroke();
+}
 function drawRadar(c, W, H) {
   // chowanie: zamiast radaru mapa okolicy z góry (biały = przeszkoda, niebieski = da się wjechać pod spód, czerwony = szukający, żółty = kryjówka)
-  if (brain.hz && /hide|hidden|find|come|chase|explore/.test(brain.state) || (brain.hz && brain.state === "idle" && brain.hz.map.n > 250)) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot, span: brain.hz.map.n > 250 ? 9 : 5 }); return; }
+  if (brain.hz && /hide|hidden|find|come|chase|explore/.test(brain.state) || (brain.hz && brain.state === "idle" && brain.hz.map.n > 250)) { brain.hz.map.draw(c, W, H, brain.hz.odo, sensors.yaw, { seeker: brain.hz.seeker, spot: brain.hz.spot, doors: brain.hz.doors, span: brain.hz.map.n > 250 ? 9 : 5 }); return; }
   c.clearRect(0, 0, W, H);
   const maxR = 3, ox = W / 2, oy = H - 12, s = (H - 24) / maxR;
   c.strokeStyle = "#1f242b"; c.fillStyle = "#8a93a0"; c.font = "12px system-ui"; c.lineWidth = 1;
@@ -1477,6 +1511,7 @@ $("#btnUndoMap").onclick = () => {
 document.addEventListener("pointerdown", unlockAudio, { once: true });
 // dotknięcie ekranu gdziekolwiek poza przyciskami zatrzymuje robota (także na mordce i w AR) – działa zawsze, nawet gdy nie słyszy
 document.addEventListener("click", (e) => {
+  if (segBusy && !(e.target.closest && e.target.closest("button"))) segAsk++;
   if (brain.state === "idle" || brain.state === "hidden" || (e.target.closest && e.target.closest("button,a,input,select,textarea,label,summary"))) return;
   log("tap-stop", { state: brain.state });
   if (game || brain.state === "turnTo" || (faceOn && brain.state === "trick")) { brain.command("stop", performance.now(), sensors.yaw); sendMotors("stop"); return; }   // w grze dotyk zatrzymuje tylko obrót, nie zabawę

@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.11.1";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.12.0";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -45,6 +45,8 @@ export function parseCommand(text) {
   if (/(zaprogramuj|programuj|programowani|ukladamy program|strzalki)/.test(n)) return { intent: "program" };
   if (/(nagraj|nagrywa|powtorz po mnie|papug)/.test(n)) return { intent: "record" };
   if (/(odtworz|pusc nagranie|zagraj nagranie)/.test(n)) return { intent: "playrec" };
+  if (/\b(?:jedz|idz|pojedz|przejedz|wjedz|jedziemy|znajdz|szukaj)\b.*\b(?:inn\w+|drugi\w*|nastepn\w+|sasiedni\w*|kolejn\w+) (?:pokoj\w*|pomieszczeni\w*)/.test(n) || /\b(?:wyjedz|wyjdz) (?:z|stad)/.test(n) || /\b(?:przejedz|jedz|wyjedz|znajdz)\b.*\bdrzwi/.test(n)) return { intent: "room" };
+  if (/\b(?:zwiedz\w*|obejrzyj|poznaj|zmapuj)(?: \w+)? pokoj\b/.test(n)) return { intent: "exploreroom" };
   let m = n.match(/\b(?:to jest|tu jest|tutaj jest|zapamietaj(?: to)?(?: jako)?|nazwij to(?: jako)?)\s+(.+)$/);
   if (m) return { intent: "remember", arg: m[1].trim() };
   m = n.match(/\b(?:jedz|idz|pojedz|podjedz|wracaj|wroc|jedziemy|zawiez sie)\s+(?:do|na|w|we)\s+(.+)$/);
@@ -100,7 +102,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zaprogramujmy kotka", "co pamiętasz", "powtórz po mnie", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "jedź do innego pokoju", "wyjedź z pokoju", "zwiedź pokój", "baba jaga", "zaprogramujmy kotka", "co pamiętasz", "powtórz po mnie", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
@@ -130,8 +132,12 @@ export function matchCommand(text, names = []) { return parseCommand(text) || fu
 // gray: RGBA (colormap "gray", depthViz "metric"); szarość liniowo w [min, max] metrów modelu.
 // cfg.tiltDeg: + = kamera patrzy w górę; cfg.depthFit: { a, b } z floorFit (1/głębia modelu = a + b/prawdziwa głębia); bez niego cfg.depthScale.
 export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
-  const hfov = 2 * Math.atan(w / 2 / (h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360))), n = cfg.rays, sc = cfg.depthFit ? fitPoints(gray, w, h, range, cfg) : null, pts = sc ? sc.pts : depthPoints(gray, w, h, range, cfg, step);
-  const near = Array.from({ length: n }, () => []), rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n), minN = sc ? 2 : step > 2 ? 3 : 1;
+  const hfov = 2 * Math.atan(w / 2 / (h / 2 / Math.tan((cfg.vfovDeg * Math.PI) / 360))), sc = cfg.depthFit ? fitPoints(gray, w, h, range, cfg) : null, pts = sc ? sc.pts : depthPoints(gray, w, h, range, cfg, step);
+  return scanPts(pts, sc ? sc.weak : [], hfov, cfg, sc ? 2 : step > 2 ? 3 : 1);
+}
+// ten sam skan z gotowych punktów (np. połączonych z segmentacją podłogi)
+export function scanPts(pts, weak, hfov, cfg = DEFAULTS, minN = 2) {
+  const n = cfg.rays, near = Array.from({ length: n }, () => []), rays = new Float32Array(n).fill(Infinity), floorFar = new Float32Array(n);
   let floorPts = 0, obstPts = 0;
   for (let i = 0; i < pts.length; i += 3) {
     const X = pts[i], F = pts[i + 1], height = pts[i + 2], dist = Math.hypot(X, F), tol = Math.max(0.05, 0.07 * dist);
@@ -140,7 +146,7 @@ export function floorScan(gray, w, h, range, cfg = DEFAULTS, step = 4) {
     else if (Math.abs(height) <= tol) { floorPts++; if (dist > floorFar[bin]) floorFar[bin] = dist; }
   }
   for (let b = 0; b < n; b++) if (near[b].length >= minN) rays[b] = near[b].sort((p, q) => p - q)[minN - 1];   // pojedynczy zły piksel to nie przeszkoda
-  return { ...summarizeScan(rays, floorFar, hfov, floorPts, obstPts), pts, weak: sc ? sc.weak : [] };
+  return { ...summarizeScan(rays, floorFar, hfov, floorPts, obstPts), pts, weak };
 }
 
 /* Model głębi z kamery 20 cm nad podłogą dobrze widzi, co jest bliżej, a co dalej, ale ściska odległości: podłoga 0,5 m przed robotem
@@ -331,7 +337,7 @@ export class Brain {
     this.state = state; this.sub = null; this.t0 = this.phaseT = now; this.yawStart = yaw;
     this.searched = 0; this.target = null; this.hits = []; this.visited = []; this.mindAsked = false; this.mindResult = null;
     this.goal = null; this.path = null; this.planT = -1e9; this.noPath = 0; this.progress = null; this.seg = null; this.pathLeft = null; this.blockedGoto = 0; this.cont = null;
-    this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null; this.local = null; this.spin = false; this.poseFix = null; this.hiddenAt = 0; this.rehides = 0; this.farN = 0; this.un = null; this.stalls = []; this.rounds = 0; this.lookN = 0;
+    this.room = null; this.legs = 0; this.mindDir = 0; this.final = null; this.holdT = 0; this.ignoreUntil = 0; this.hz = null; this.local = null; this.spin = false; this.poseFix = null; this.hiddenAt = 0; this.rehides = 0; this.farN = 0; this.un = null; this.stalls = []; this.rounds = 0; this.lookN = 0;
   }
   // zdarzenia do logu (np. znalezione kryjówki) – aplikacja je odbiera i zapisuje
   drainEvents() { const e = this.events || []; this.events = []; return e; }
@@ -347,6 +353,8 @@ export class Brain {
       case "chase": return go("chase", null, "Gonię kota!");
       case "hide": return go("hide", "turnAway", "Chowam się!");
       case "explore": return go("explore", null, "Idę zwiedzać!");
+      case "exploreroom": { const r = go("explore", null, "Obejrzę ten pokój."); this.room = "stay"; return r; }   // bez wyjeżdżania przez drzwi
+      case "room": { const r = go("explore", null, "Szukam przejścia do innego pokoju."); this.room = "other"; return r; }
       case "forward": return go("manual", "forward", "Jadę prosto.");
       case "back": return go("manual", "back", "Cofam.");
       case "left": return go("manual", "left", "W lewo.");
@@ -535,7 +543,8 @@ export class Brain {
       }
       case "explore": {
         if (tour && !loc) return out("stop", "Do zwiedzania potrzebuję modelu głębi i połączonego Pico.", true);
-        this.navTick(ctx); if (now - this.t0 > 900000) return this.goHome(ctx);
+        this.navTick(ctx); if (this.room === "other") { const D = this.throughDoor(now); if (D && this.sub !== "enter") { this.hz.enter = D; this.sub = "enter"; this.phaseT = now; this.enterYaw = null; } if (this.sub === "enter") return this.enterRoom(ctx); }
+        if (now - this.t0 > (this.room === "other" ? 420000 : 900000)) return this.goHome(ctx);
         return this.sub === "home" ? this.goHome(ctx) : this.exploreLocal(ctx);
       }
       case "hide": return hideL ? this.hideLocal(ctx) : tour ? this.hide(ctx, tour) : out("stop");
@@ -991,7 +1000,7 @@ export class Brain {
       if (d === "left" || d === "right") this.lastSide = d === "left" ? -1 : 1;
       hz.map.forget(); this.visited = []; this.sub = null; return out("stop");
     }
-    const plan = () => { hz.planT = now; hz.planN = hz.depthN; const o = { visited: this.visited, radius: cfg.robotW / 2 + 0.02, under: cfg.under, yaw: ctx.yaw, keep: hz.spot, sure: this.state === "explore" ? 1.9 : 0 }; const go = this.sub === "travel"; hz.spot = go && hz.trusting ? null : hz.map.frontier(hz.odo, o); if (hz.spot) hz.trusting = false; else if (hz.trusting && go || (!go && (hz.trustN = (hz.trustN || 0) + 1) <= 3)) { hz.spot = hz.map.frontier(hz.odo, { ...o, sure: 0, trust: 1.3 }); hz.trusting = !!hz.spot; } return hz.spot; };
+    const plan = () => { hz.planT = now; hz.planN = hz.depthN; if (this.room) { this.findDoors(); if (this.room === "other") { const s = this.doorSpot(); if (s) { hz.trusting = false; return (hz.spot = s); } } } const o = { gates: this.room === "stay" ? hz.doors : null, visited: this.visited, radius: cfg.robotW / 2 + 0.02, under: cfg.under, yaw: ctx.yaw, keep: hz.spot, sure: this.state === "explore" ? 1.9 : 0 }; const go = this.sub === "travel"; hz.spot = go && hz.trusting ? null : hz.map.frontier(hz.odo, o); if (hz.spot) hz.trusting = false; else if (hz.trusting && go || (!go && (hz.trustN = (hz.trustN || 0) + 1) <= 3)) { hz.spot = hz.map.frontier(hz.odo, { ...o, sure: 0, trust: 1.3 }); hz.trusting = !!hz.spot; } return hz.spot; };
     if (this.sub === "next") {
       hz.spot = null; const s = plan();
       this.ev("explore", { odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], goal: s ? [+s.x.toFixed(2), +s.z.toFixed(2)] : null, len: s ? +s.len.toFixed(1) : null, stops: this.visited.length, sure: hz.sureN, of: hz.depthN, ...(this.visited.length % 3 === 1 || !s ? { map: hz.map.ascii(hz.odo, null, s) } : {}) });
@@ -999,6 +1008,7 @@ export class Brain {
       // mapa pusta albo robot „zamurowany” błędami głębi: kawałek jazdy w wolną stronę i rozejrzyj się stamtąd (kilka razy)
       const tour2 = this.state === "explore";   // zwiedzanie: mapy nie zapominamy, na koniec wracamy
       if (tour2 && hz.wanders < 2) { hz.wanders++; hz.map.soften(hz.odo.x, hz.odo.z, 0.8); if (plan()) { this.sub = "travel"; this.phaseT = now; return out("stop"); } if (hz.map.freeArea() < 1.5) { this.sub = "wander"; this.phaseT = now; return out("stop"); } }
+      if (tour2 && this.room === "other") { this.ev("explore-end", { area: +hz.map.freeArea().toFixed(0), stops: this.visited.length, home: null, sec: Math.round((now - this.t0) / 1000), map: hz.map.ascii(hz.odo, null, null) }); return out("stop", "Nie widzę przejścia do innego pokoju.", true); }
       if (tour2) return this.goHome(ctx);
       if (hz.wanders < 5 && (hz.wanders < this.visited.length - 3 || hz.map.freeArea() < 1.2)) { hz.wanders++; hz.map.forget(); this.sub = "wander"; this.phaseT = now; return out("stop"); }
       // obejrzałem wszystko, co widzę: raz zapytaj duży model, potem drugie okrążenie od nowa, potem koniec
@@ -1017,13 +1027,40 @@ export class Brain {
       if (hz.planN !== hz.depthN && now - hz.planT > 900) plan();
       const s = hz.spot; if (!s || now - this.phaseT > 25000) { this.sub = null; return out("stop"); }
       const mv = this.followPath(s, ctx, 0.5);
-      if (mv === "arrived") { this.sub = null; return out("stop"); }
-      if (mv === "replan") { if (++hz.stuckN > 3) { hz.stuckN = 0; this.visited.push({ x: s.x, z: s.z }); this.sub = null; } else plan(); return out("stop"); }
+      if (mv === "arrived") { if (s.door) s.door.tries = (s.door.tries || 0) + 1; if (s.door && s.door.tries > 2) s.door.bad = true; this.sub = null; return out("stop"); }
+      if (mv === "replan") { if (++hz.stuckN > 3) { hz.stuckN = 0; if (s.door) s.door.bad = true; this.visited.push({ x: s.x, z: s.z }); this.sub = null; } else plan(); return out("stop"); }
       return out(mv);
     }
     this.sub = null; return out("stop");
   }
 
+  // przejścia (drzwi) z mapy; stare zostają z pamięcią, które się nie udały
+  findDoors() { const hz = this.hz, L = hz.map.doors(), old = hz.doors || []; for (const d of L) { const o = old.find((q) => Math.hypot(q.x - d.x, q.z - d.z) < 0.45); if (o) { d.bad = o.bad; d.tries = o.tries; } else this.ev("door", { at: [+d.x.toFixed(2), +d.z.toFixed(2)], w: +d.w.toFixed(2) }); } hz.doors = [...L, ...old.filter((o) => !L.some((d) => Math.hypot(o.x - d.x, o.z - d.z) < 0.45) && hz.map.passable(o))]; return hz.doors; }
+  // trasa przez najbliższe przejście: punkt 0,8 m za drzwiami, po drugiej stronie niż miejsce startu (nie robot: w progu cel przeskakiwałby tam i z powrotem)
+  doorSpot() {
+    const hz = this.hz, R = hz.odo, cfg = this.cfg; let best = null;
+    for (const d of hz.doors || []) {
+      if (d.bad) continue; const S = hz.trail[0] || R, a0 = (S.x - d.x) * d.nx + (S.z - d.z) * d.nz; if (Math.abs(a0) < 0.25) continue; const side = a0 > 0 ? -1 : 1;
+      for (const L of [0.8, 0.6]) { const s = hz.map.route(R, { x: d.x + d.nx * side * L, z: d.z + d.nz * side * L }, { radius: cfg.robotW / 2 + 0.02, under: cfg.under }); if (!s || ((s.x - d.x) * d.nx + (s.z - d.z) * d.nz) * side < 0.45) continue; let len = 0; for (let i = 1; i < s.path.length; i++) len += Math.hypot(s.path[i].x - s.path[i - 1].x, s.path[i].z - s.path[i - 1].z); if (!best || len < best.len) best = { ...s, len, hidden: 0, door: d }; break; }
+    }
+    return best;
+  }
+  // czy robot przejechał już przez któreś przejście i jest co najmniej 0,5 m za nim
+  throughDoor(now) {
+    const hz = this.hz, T = hz.trail, R = hz.odo; if (!hz.doors || now - (hz.thruT || 0) < 300) return null; hz.thruT = now;
+    for (const d of hz.doors) { if (d.bad) continue; const al = (p) => (p.x - d.x) * d.nx + (p.z - d.z) * d.nz, la = (p) => Math.abs((p.x - d.x) * d.nz - (p.z - d.z) * d.nx), a = al(R); if (Math.abs(a) < 0.5) continue; for (let i = T.length - 1; i > 0; i--) if (al(T[i]) * al(T[i - 1]) <= 0 && la(T[i]) < d.w / 2 + 0.1) { if (al(T[0]) * a < 0) return d; break; } }
+    return null;
+  }
+
+  // przejechał próg: rozejrzyj się i sprawdź na mapie, czy to naprawdę osobne miejsce; jeśli jest objazd albo to ciasna wnęka, szukaj dalej
+  enterRoom(ctx) {
+    const { now, out } = ctx, hz = this.hz, D = hz.enter; this.detail = "patrzę, czy to inny pokój";
+    if (this.enterYaw == null) { this.enterYaw = 1; this.searched = 0; this.sub = "look"; this.phaseT = now; this.yawStart = ctx.yaw; hz.enterSub = "look"; } else this.sub = hz.enterSub;
+    const r = this.look(ctx); hz.enterSub = this.sub; this.sub = "enter"; if (r !== "done") return r;
+    const m2 = hz.map.beyond(D, hz.odo, hz.trail[0]), ok = m2 >= 1.8; this.ev("room", { ok, m2: +m2.toFixed(1), door: [+D.x.toFixed(2), +D.z.toFixed(2)], w: +D.w.toFixed(2), sec: Math.round((now - this.t0) / 1000), map: hz.map.ascii(hz.odo, null, D) });
+    if (ok) return out("stop", "Jestem w innym pokoju!", true);
+    D.bad = true; this.visited.push({ x: hz.odo.x, z: hz.odo.z }); this.sub = "next"; return out("stop");
+  }
   // droga własnym śladem do P: najkrótsza po punktach, w których robot już był (skróty, gdy ślad się przecina)
   trailPath(P) {
     const T = this.hz.trail, n = T.length, o = this.hz.odo; if (n < 2) return null; const D = new Float32Array(n).fill(Infinity), from = new Int32Array(n).fill(-1), done = new Uint8Array(n); let s = n - 1, bd = 9, e = 0, be = 9;

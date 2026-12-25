@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { floorEdge, groundAt, median, NOSE } from "../js/floor.js";
+import { floorEdge, groundAt, median, NOSE, fusePts, segFit, segTrust } from "../js/floor.js";
+import { parseCommand } from "../js/brain.js"; import { World, runCommand, FLATS, SCENES, box, room } from "./sim3d.mjs";
 let fails = 0; const t = (n, f) => { try { f(); console.log("ok  ", n); } catch (e) { fails++; console.log("FAIL", n, "\n     ", e.message); } };
 const W = 48, H = 64, FL = new Set([3]), cam = { camHeight: 0.25, tiltDeg: 5, vfovDeg: 65, aspect: 0.75 };
 // maska: podłoga poza prostokątami { F, X0, X1 } (stojącymi na podłodze w odległości F od obiektywu)
@@ -10,4 +11,18 @@ t("wolna podłoga i rzecz obok pasa robota nie zatrzymują; pojedyncze dziury w 
 t("błąd pochylenia o 1° przesuwa wynik mało z bliska, a dużo z daleka", () => { const e = (F) => Math.abs(floorEdge(mask([{ F, X0: -5, X1: 5 }]), W, H, FL, { ...cam, tiltDeg: 6 }).front - F); assert.ok(e(0.5) < 0.06 && e(2) > 0.1); });
 t("wyrenderowana szafka 0,70 m (kamera 25 cm, 5° w górę): podstawa na 0,86 wysokości kadru", () => { const g = groundAt(0.5, 0.86, cam); assert.ok(Math.abs(g.F - 0.7) < 0.02, String(g.F)); });
 t("mediana pomiarów, przód robota przed obiektywem", () => { assert.equal(median([3, null, 1, 2]), 2); assert.equal(median([]), null); assert.equal(NOSE, 0.07); });
+t("łączenie z głębią: płaska „przeszkoda” na podłodze (dywan, światło) znika, blat i odległość ściany zostają", () => {
+  const r = floorEdge(mask([{ F: 1.5, X0: -5, X1: 5 }]), W, H, FL, cam), P = Float32Array.from([0, 0.8, 0.09, 0, 0.8, 0.1, 0, 0.9, 0.7, 0, 1.3, 0.9]), o = fusePts({ pts: P, weak: [] }, r, cam).pts, has = (f) => { for (let i = 0; i < o.length; i += 3) if (f(o[i], o[i + 1], o[i + 2])) return true; return false; };
+  assert.ok(!has((X, F, h) => h > 0.06 && F < 0.85)); assert.ok(has((X, F, h) => Math.abs(h - 0.7) < 0.01 && Math.abs(F - 0.9) < 0.01)); assert.ok(has((X, F, h) => h > 0.85 && Math.abs(F - r.front) < 0.06)); assert.ok(o.minF > 0.4);
+});
+t("poprawka głębi z pikseli podłogi zgadza się z prawdziwą; gdy segmentacja nie widzi podłogi, a głębia tak – nie wierzymy jej", () => {
+  let e = 0; for (const seed of [1, 2, 3, 4]) { const w = new World({ boxes: room(-2, 2, -2, 2), seeker: { x: 9, z: 9 }, real: true, seed }), f = w.frame(), s = w.seg(), q = segFit(f.gray, f.w, f.h, f.range, s.cls, s.lw, s.lh, FL, { camHeight: 0.25, tiltDeg: 5, vfovDeg: 65 }); assert.ok(q); e = Math.max(e, Math.abs(q.b / w.lastFit.b - 1)); } assert.ok(e < 0.15, String(e));
+  assert.ok(!segTrust({ share: 0.01 }, { cols: 0.8 })); assert.ok(segTrust({ share: 0.01 }, null)); assert.ok(segTrust({ share: 0.4 }, { cols: 0.8 }));
+});
+t("komendy: inny pokój, ten pokój; „jedź do kuchni” i „zwiedzaj” bez zmian", () => { const I = (x) => (parseCommand(x) || {}).intent; for (const x of ["jedź do innego pokoju", "kotek, przejedź do drugiego pokoju", "wyjedź z pokoju", "jedź do następnego pokoju", "znajdź drzwi", "znajdź inny pokój"]) assert.equal(I(x), "room", x); for (const x of ["zwiedź pokój", "zwiedź ten pokój", "obejrzyj ten pokój"]) assert.equal(I(x), "exploreroom", x); assert.equal(I("jedź do kuchni"), "goto"); assert.equal(I("jedź do pokoju"), "goto"); assert.equal(I("zwiedzaj"), "explore"); assert.equal(I("znajdź mnie"), "find"); });
+const flat = { ...FLATS, ...SCENES }, away = { x: 30, z: 30 };
+t("„do innego pokoju” z segmentacją: wyjeżdża przez drzwi i mówi prawdę, bez stuknięć", () => { for (const [n, seed, other] of [["człowiek w pokoju obok", 2, (r) => r.x > 2.1], ["drzwi na korytarz", 2, (r) => r.z > 2.1]]) { const W = new World({ ...flat[n], seeker: away, real: true, seed, start: { x: 0, z: -0.3, yaw: 80 * seed } }), R = runCommand(W, "room", { maxS: 200, seg: true }); assert.equal(R.says.at(-1), "Jestem w innym pokoju!", n); assert.ok(other(W.r), n + JSON.stringify(W.r)); assert.equal(W.bumps, 0); } });
+t("pokój bez wyjścia: nie zmyśla, że gdzieś dojechał", () => { const W = new World({ boxes: [...room(-1.6, 1.6, -1.6, 1.8), box(-1.6, -0.9, -0.8, 0.8, 0, 0.8, "kanapa")], seeker: away, real: true, seed: 1 }), R = runCommand(W, "room", { maxS: 240, seg: true }); assert.ok(!R.says.includes("Jestem w innym pokoju!"), R.says.join(" | ")); assert.equal(W.bumps, 0); });
+t("„zwiedź ten pokój”: ogląda, nie wyjeżdża przez drzwi i wraca na start", () => { const W = new World({ ...flat["człowiek w pokoju obok"], seeker: away, real: true, seed: 1, start: { x: 0, z: -0.3, yaw: 80 } }), R = runCommand(W, "exploreroom", { maxS: 400, seg: true }); assert.ok(W.path.every((p) => p[0] < 2.05)); assert.match(R.says.at(-1), /na starcie/); assert.equal(W.bumps, 0); });
+t("dywan i odblask stale brane za mebel: robot je omija, ale się nie zacina", () => { const W = new World({ ...flat["człowiek w pokoju obok"], seeker: away, real: true, seed: 2, start: { x: 0, z: -0.3, yaw: 160 } }); W.patches = [{ x: 0.9, z: 0.6, r: 0.25 }, { x: -0.3, z: -1.2, r: 0.2 }]; const R = runCommand(W, "room", { maxS: 200, seg: true }); assert.equal(R.says.at(-1), "Jestem w innym pokoju!", R.says.join(" | ")); assert.equal(W.bumps, 0); });
 console.log(fails ? `\n${fails} testów nie przeszło` : "\nwszystkie testy OK"); process.exit(fails ? 1 : 0);

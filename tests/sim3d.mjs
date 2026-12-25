@@ -2,6 +2,7 @@
 // głębia jako obraz szarości z błędną skalą, szumem i kwantyzacją. real: zniekształcenie zmierzone na prawdziwym modelu i obrazach o znanej
 // głębi: 1/model = a + b/prawda, a i b inne w każdym widoku (bliska podłoga „2–3 m”, daleka ściana „3–6 m”). yaw° w lewo, 0 = patrzy w -z.
 import { Brain, CLS, floorScan, floorFit, FitTracker } from "../js/brain.js";
+import { floorEdge, fusePts, segFit, segTrust } from "../js/floor.js"; import { scanPts } from "../js/brain.js";
 import { StallGuard } from "../js/stall.js";
 import { TurnModel } from "../js/turn.js";
 const D2R = Math.PI / 180, wrap = (a) => ((a + 180) % 360 + 360) % 360 - 180;
@@ -53,6 +54,17 @@ export class World {
     const gray = new Uint8ClampedArray(W * H * 4); for (let i = 0; i < W * H; i++) gray[i * 4] = Math.round(((e[i] - lo) / (hi - lo)) * 255);
     return { gray, w: W, h: H, range: [lo, hi] };
   }
+  // maska z segmentacji 48×64 z typowymi błędami: krawędź przesunięta o wiersz, plamy podłogi wzięte za mebel i odwrotnie, cienkie nogi często niewidoczne, szyba przezroczysta.
+  // patches: [{ x, z, r }] – miejsca na podłodze (odblask, wzorzysty dywan), które model stale bierze za coś innego
+  seg() {
+    const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = (this.tilt + this.tiltErr) * D2R, f = h / 2 / Math.tan(32.5 * D2R), q = this.segNoise ?? 1, all = [...this.boxes.filter((b) => b.name !== "szyba" && !(b.name === "noga" && this.rnd() < 0.5 * q)), this.person()], m = new Uint8Array(w * h), n1 = this.rnd() * 6, n2 = this.rnd() * 6;
+    for (let u = 0; u < w; u++) { const dv = q * (0.8 * Math.sin(u / 5 + n1) + (this.rnd() - 0.5) * 1.2); for (let v = 0; v < h; v++) {
+      const X = (u + 0.5 - w / 2) / f, Y = (v + 0.5 + dv - h / 2) / f, F = Math.cos(th) + Y * Math.sin(th), U = Math.sin(th) - Y * Math.cos(th), dx = -Math.sin(y) * F + Math.cos(y) * X, dz = -Math.cos(y) * F - Math.sin(y) * X, t = hit(r.x, this.camH, r.z, dx, U, dz, all);
+      let k = 0; if (U < 0 && -this.camH / U < t) { k = 3; const s = -this.camH / U, px = r.x + dx * s, pz = r.z + dz * s; for (const p of this.patches || []) if (Math.hypot(px - p.x, pz - p.z) < p.r) k = 7; } m[v * w + u] = k; } }
+    const blob = (cx, cy, R, k) => { for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) if (Math.hypot(u - cx, (v - cy) * 1.3) < R) m[v * w + u] = k; };
+    if (this.rnd() < 0.12 * q) blob(this.rnd() * w, h * (0.6 + 0.4 * this.rnd()), 1.5 + 3 * this.rnd(), 7); if (this.rnd() < 0.12 * q) blob(this.rnd() * w, h * (0.5 + 0.4 * this.rnd()), 1.5 + 3 * this.rnd(), 3);
+    return { cls: m, lw: w, lh: h, n2 };
+  }
   // mały szary obraz 48×64 z kamery: jasność ścian i mebli, słaby wzór na powierzchniach, szum matrycy, pływająca ekspozycja
   image(pxNoise = 2) {
     const w = 48, h = 64, r = this.cam, y = r.yaw * D2R, th = this.tilt * D2R, f = h / 2 / Math.tan(32.5 * D2R), all = [...this.boxes.filter((b) => b.name !== "szyba"), this.person()], g = new Float32Array(w * h), exp = (this.rnd() - 0.5) * 6;
@@ -88,7 +100,7 @@ export class World {
   under() { return this.boxes.some((b) => b.y0 >= this.robotH && b.y0 < 1.2 && this.r.x > b.x0 && this.r.x < b.x1 && this.r.z > b.z0 && this.r.z < b.z1); }
 }
 // przebieg jednej komendy: detekcja co 0,15 s z opóźnieniem 0,2 s, głębia co 0,3 s z opóźnieniem 0,25 s, decyzja co 50 ms
-export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow = false, stall = true, floorSeen = 1, act = { tau: 0.05, lag: 0.1 }, turn: withTurn = true } = {}) {
+export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow = false, stall = true, seg = false, floorSeen = 1, act = { tau: 0.05, lag: 0.1 }, turn: withTurn = true } = {}) {
   const c = { useMind: false, hfovDeg: 51.1, camFwd: W.camF, camHeight: W.camH, tiltDeg: W.tilt, vfovDeg: 65, stopDist: 0.35, slowDist: 0.8, robotH: W.robotH, obstacleMaxH: W.robotH + 0.03, driveScale: 0.5, ...cfg }, b = new Brain(c);
   const MV = { stop: [0, 0], forward: [0.6, 0.6], slow: [0.35, 0.35], forwardLeft: [0.3, 0.6], forwardRight: [0.6, 0.3], turnLeft: [-0.4, 0.4], turnRight: [0.4, -0.4], turnLeftSlow: [-0.22, 0.22], turnRightSlow: [0.22, -0.22], back: [-0.4, -0.4] };
   const says = [], evs = [], q = [], scales = [], tracker = new FitTracker(); let t = 0, dets = [], scan = null, depth = null, lastYaw = W.r.yaw;
@@ -100,12 +112,13 @@ export function runCommand(W, cmd, { maxS = 100, cfg = {}, onStep = null, follow
   for (let i = 0; i < maxS * 20 && (b.state === st0 || (follow && (b.state !== "idle" || b.st))); i++) {
     t += 50; let dF = false, zF = false; const rate = Math.abs(W.r.yaw - lastYaw) / 0.05; lastYaw = W.r.yaw;
     if (i % 3 === 0) q.push({ at: t + 200, k: "d", v: W.dets() });
-    if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), fit: W.lastFit, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });
+    if (i % 6 === 0) q.push({ at: t + 250, k: "z", v: W.frame(), sg: seg ? W.seg() : null, fit: W.lastFit, yaw: W.r.yaw, t, rate, people: W.dets().map((d) => { const D = Math.hypot(W.seeker.x - W.r.x, W.seeker.z - W.r.z); return { az: d.cx * 25.5, half: Math.atan(0.25 / D) / D2R }; }) });
     for (let j = 0; j < q.length; ) { if (q[j].at > t) { j++; continue; } const e = q.splice(j, 1)[0];
       if (e.k === "d") { dets = e.v; dF = true; } else {
-        const z = tracker.next(W.rnd() < floorSeen ? floorFit(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg) : null, e.yaw, e.t);
+        const FL = new Set([3]), cam = { camHeight: b.cfg.camHeight, tiltDeg: b.cfg.tiltDeg, vfovDeg: 65, aspect: 0.75 }, ff = W.rnd() < floorSeen ? floorFit(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg) : null, ed = e.sg ? floorEdge(e.sg.cls, e.sg.lw, e.sg.lh, FL, cam) : null, use = ed && segTrust(ed, ff);
+        const z = tracker.next((use && segFit(e.v.gray, e.v.w, e.v.h, e.v.range, e.sg.cls, e.sg.lw, e.sg.lh, FL, b.cfg)) || ff, e.yaw, e.t);
         b.setConfig({ depthFit: z.fit }); if (z.sure) scales.push([z.fit.b / e.fit.b, z.fit.a / Math.max(0.01, e.fit.a)]);
-        const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, weak: scan.weak, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people, sure: z.sure }; zF = true; } }
+        const prev = scan; scan = floorScan(e.v.gray, e.v.w, e.v.h, e.v.range, b.cfg, 1); if (use) { const F = fusePts(z.sure ? scan : null, ed, cam); scan = scanPts(F.pts, F.weak, 51.1 * D2R, b.cfg); if (ed.share > 0.04) z.sure = true; } const raw = scan.front; if (prev) scan.front = Math.max(raw, prev.raw); scan.raw = raw; depth = { pts: scan.pts, weak: scan.weak, yaw: e.yaw, t: e.t, rate: e.rate, people: e.people, sure: z.sure }; zF = true; } }
     let stalled = null; if (stall) { if (i % 3 === 0) guard.frame(W.image(), 48, 64, t, W.r.yaw); stalled = guard.update(t, last, W.r.yaw); if (stalled) still > 600 ? realStall++ : falseStall++; }
     const r = b.update({ dets, detsFresh: dF, stalled, scan, depth, depthFresh: zF, yaw: W.r.yaw }, t);
     if (r.say) says.push(r.say); for (const e of b.drainEvents()) evs.push({ t, ...e });

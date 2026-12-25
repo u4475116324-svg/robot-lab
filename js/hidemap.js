@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.11.1";
+import { MinHeap } from "./map.js?v=0.12.0";
 
 const DEG = Math.PI / 180;
 
@@ -108,7 +108,7 @@ export class HideMap {
 
   // najkrótsze drogi z R do wszystkiego w oknie 7,5 × 7,5 m; radius: pół szerokości robota + zapas; S: szukający (omijać) albo null;
   // under = false: krzesła i stoły omija w całości (nóg kamera prawie nie widzi, blat i siedzisko – tak)
-  reach(R, S, { radius = 0.12, under: goUnder = true, trust = 0 } = {}) {   // trust (m): przeszkody widziane tylko z dalej niż tyle to „może” – wolno podjechać i sprawdzić
+  reach(R, S, { radius = 0.12, under: goUnder = true, trust = 0, gates = null } = {}) {   // trust (m): przeszkody widziane tylko z dalej niż tyle to „może” – wolno podjechać i sprawdzić
     const n = this.n, r = this.res, W = Math.min(n, 150), ci = (v) => Math.floor((v - this.origin) / r), ctr = (i) => this.origin + (i + 0.5) * r;
     const ri = ci(R.x), rj = ci(R.z); if (ri < 2 || rj < 2 || ri >= n - 2 || rj >= n - 2) return null;
     const i0 = Math.max(0, Math.min(n - W, ri - (W >> 1))), j0 = Math.max(0, Math.min(n - W, rj - (W >> 1)));   // okno 7,5 × 7,5 m wokół robota
@@ -119,7 +119,8 @@ export class HideMap {
       if (!this.hard[c] && (!(v > 35 || tall) || (trust && this.near[c] > trust * 50))) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
-    const rc = radius / r, si = ri - i0, sj = rj - j0, s = sj * W + si;
+    const rc = radius / r, si = ri - i0, sj = rj - j0, s = sj * W + si, shut = gates && gates.length ? new Uint8Array(W * W) : null;
+    if (shut) for (const d of gates) for (let o = -d.w / 2 - 0.1; o <= d.w / 2 + 0.1; o += r / 2) for (const e of [-0.05, 0, 0.05]) { const i = ci(d.x + d.nz * o + d.nx * e) - i0, j = ci(d.z - d.nx * o + d.nz * e) - j0; if (i >= 0 && j >= 0 && i < W && j < W && Math.abs(i - si) + Math.abs(j - sj) > 3) shut[j * W + i] = 1; }   // gates: przez te drzwi nie wyjeżdżaj
     // najkrótsze drogi (Dijkstra): środkiem przejść, po nieznanym drożej i najwyżej 0,8 m w głąb, z dala od szukającego
     const g = new Float32Array(W * W).fill(Infinity), from = new Int32Array(W * W).fill(-1), unk = new Uint8Array(W * W), done = new Uint8Array(W * W), heap = new MinHeap();
     g[s] = 0; heap.push(s, 0);
@@ -128,7 +129,7 @@ export class HideMap {
       const x = k % W, y = (k - x) / W, sk = S ? Math.hypot(ctr(x + i0) - S.x, ctr(y + j0) - S.z) : 0;
       for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
         if (!a && !b) continue; const i = x + a, j = y + b; if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1) continue;
-        const m = j * W + i; if (done[m]) continue;
+        const m = j * W + i; if (done[m] || (shut && shut[m])) continue;
         const nearR = Math.abs(i - si) <= 2 && Math.abs(j - sj) <= 2; if (dist[m] < rc && !(nearR && dist[m] > 0.5) && !(dist[m] > dist[k] && dist[k] < rc)) continue;   // ze ścisku wolno tylko wyjeżdżać
         const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && ((this.solid[c] && !trust) || u > 16)) continue;
         const sd = S ? Math.hypot(ctr(i + i0) - S.x, ctr(j + j0) - S.z) : 9; if (sd < 0.45 && sd < sk) continue;   // nie przejeżdżaj szukającemu po nogach
@@ -160,8 +161,8 @@ export class HideMap {
   }
 
   /* Dokąd jechać, żeby zobaczyć coś nowego: wolne miejsce na granicy nieznanego (np. próg drugiego pokoju), z dala od miejsc, gdzie już się rozglądałem. */
-  frontier(R, { visited = [], radius = 0.12, under = true, yaw = 0, keep = null, sure = 0, trust = 0 } = {}) {   // sure (m): przeszkody widziane tylko z dalej niż tyle też są „nieznane” (np. otwarte drzwi, które z 3 m wyglądały na ścianę)
-    const q = this.reach(R, null, { radius, under, trust }); if (!q) return null;
+  frontier(R, { visited = [], radius = 0.12, under = true, yaw = 0, keep = null, sure = 0, trust = 0, gates = null } = {}) {   // sure (m): przeszkody widziane tylko z dalej niż tyle też są „nieznane” (np. otwarte drzwi, które z 3 m wyglądały na ścianę)
+    const q = this.reach(R, null, { radius, under, trust, gates }); if (!q) return null;
     const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
     for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
       const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] || this.occ[c] > -5) continue;
@@ -200,6 +201,38 @@ export class HideMap {
     for (let j = 1; j < q.W - 1; j++) for (let i = 1; i < q.W - 1; i++) { const k = j * q.W + i; if (!(q.g[k] < 9) || q.g[k] < 0.2) continue; const x = this.origin + (i + q.i0 + 0.5) * this.res, z = this.origin + (j + q.j0 + 0.5) * this.res, d = Math.hypot(x - P.x, z - P.z), v = d + 0.15 * q.g[k]; if (!b || v < b.v) b = { v, d, x, z, k }; }
     return b && (b.d < d0 - 0.15 || b.d < 0.25) ? { x: b.x, z: b.z, path: this.pathTo(q, b.k) } : null;
   }
+  // Przejścia między pokojami: wolne miejsce o szerokości drzwi, po obu bokach coś wysokiego (ściana, futryna), a przed albo za nim robi się szeroko.
+  doors({ minW = 0.55, maxW = 1.15 } = {}) {
+    const n = this.n, r = this.res, tall = (x, z) => { const c = this.cell(x, z); if (c < 0) return false; for (const k of [c, c + 1, c - 1, c + n, c - n]) if (this.occ[k] > 35 && this.hi[k] > 0.85 && this.near[k] <= 115) return true; return false; }, occ = (x, z) => { const c = this.cell(x, z); return c < 0 || this.occ[c] > 35; };
+    const side = (x, z, dx, dz, max) => { for (let s = r; s <= max; s += r) if (tall(x + dx * s, z + dz * s)) return s; return Infinity; }, L = [], M = maxW * 0.62, ax = this.axis();
+    for (let j = 6; j < n - 6; j++) for (let i = 6 + (j & 1); i < n - 6; i += 2) {
+      if (!(this.occ[j * n + i] < -5)) continue; const x = this.origin + (i + 0.5) * r, z = this.origin + (j + 0.5) * r; let b = null;
+      for (const a of ax == null ? [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165] : [ax, ax + 8, ax - 8, ax + 90, ax + 98, ax + 82]) { const lx = Math.cos(a * DEG), lz = Math.sin(a * DEG), p = side(x, z, lx, lz, M); if (p > M) continue; const q = side(x, z, -lx, -lz, M); if (q > M || Math.abs(p - q) > 2.5 * r) continue; const w = p + q; if (w >= minW && w <= maxW && (!b || w < b.w)) b = { x, z, w, nx: -lz, nz: lx, lx, lz }; }
+      if (!b) continue; let ok = true, wide = 0, seen = 0;
+      for (let s = -0.55; ok && s <= 0.56; s += r) for (const o of [-0.1, 0, 0.1]) if (occ(x + b.nx * s + b.lx * o, z + b.nz * s + b.lz * o)) { ok = false; break; }
+      if (!ok) continue;
+      { const run = (sg) => { let c = 0; for (let e = 1; e <= 6; e++) if (tall(x + b.lx * sg * (b.w / 2 + e * r), z + b.lz * sg * (b.w / 2 + e * r))) c++; return c; }, p = run(1), q = run(-1); if (Math.max(p, q) < 5 || Math.min(p, q) < 2) continue; }   // przerwa w ścianie, a nie szpara między rogami mebli
+      for (const sg of [-1, 1]) { const px = x + b.nx * 0.5 * sg, pz = z + b.nz * 0.5 * sg, c = this.cell(px, pz); if (c >= 0 && this.occ[c] < -5) seen++; if (side(px, pz, b.lx, b.lz, 1) + side(px, pz, -b.lx, -b.lz, 1) > b.w + 0.3) wide++; }
+      if (wide && seen) L.push({ x: b.x, z: b.z, nx: b.nx, nz: b.nz, w: b.w, v: b.w - 0.15 * wide });
+    }
+    L.sort((a, b) => a.v - b.v); const out = []; for (const d of L) if (!out.some((o) => Math.hypot(o.x - d.x, o.z - d.z) < 0.6)) out.push(d); return out.slice(0, 8);
+  }
+  // kierunek ścian (0…89°): przy nim wysokie rzeczy układają się w najdłuższe proste linie; null = za mało widać
+  axis() {
+    const P = []; for (let j = 0; j < this.n; j++) for (let i = 0; i < this.n; i++) { const c = j * this.n + i; if (this.occ[c] > 35 && this.hi[c] > 0.85 && this.near[c] <= 115) P.push(i, j); } if (P.length < 120) return null;
+    let best = null; const B = new Int32Array(this.n * 3); for (let a = 0; a < 90; a += 3) { const c = Math.cos(a * DEG), s = Math.sin(a * DEG); let v = 0; for (const [p, q] of [[c, s], [-s, c]]) { B.fill(0); for (let k = 0; k < P.length; k += 2) B[Math.round(P[k] * p + P[k + 1] * q) + this.n]++; for (const x of B) v += x * x; } if (!best || v > best.v) best = { a, v }; }
+    return best.a;
+  }
+  // Czy przejście d naprawdę oddziela miejsce P od reszty: zamyka je w myślach i sprawdza, czy z P da się dojechać do A inną drogą.
+  // Zwraca m² podłogi po stronie P (tylko widzianej), a 0, gdy jest objazd – czyli to nie drzwi, tylko szpara między meblami.
+  beyond(d, P, A) {
+    const n = this.n, bad = new Uint8Array(n * n), seen = new Uint8Array(n * n), r = this.res; for (let j = 2; j < n - 2; j++) for (let i = 2; i < n - 2; i++) { const c = j * n + i; if (this.occ[c] > 35) for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) if (x * x + y * y < 6) bad[c + y * n + x] = 1; }   // szpary węższe niż robot (dziurki w ścianie na mapie) to nie objazd
+    for (let o = -d.w / 2 - 0.15; o <= d.w / 2 + 0.15; o += r / 2) for (const e of [-0.05, 0, 0.05]) { const c = this.cell(d.x + d.nz * o + d.nx * e, d.z - d.nx * o + d.nz * e); if (c >= 0) bad[c] = 1; }
+    const s = this.cell(P.x, P.z), a = this.cell(A.x, A.z); if (s < 0) return 0; const Q = [s], sa = new Set(); seen[s] = 1; let area = 0; for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) { bad[s + y * n + x] = bad[s + y * n + x] && this.occ[s + y * n + x] > 35 ? 1 : 0; sa.add(a + y * n + x); }
+    while (Q.length) { const c = Q.pop(); if (sa.has(c)) return 0; if (this.occ[c] < -5) area++; for (const k of [c + 1, c - 1, c + n, c - n]) if (k > 0 && k < n * n && !seen[k] && !bad[k] && this.occ[k] < -5) { seen[k] = 1; Q.push(k); } }
+    return area * r * r;
+  }
+  passable(d) { for (let s = -0.3; s <= 0.31; s += this.res) { const c = this.cell(d.x + d.nx * s, d.z + d.nz * s); if (c < 0 || this.occ[c] > 35 || this.hard[c]) return false; } return true; }
   freeArea() { let n = 0; for (const v of this.occ) if (v < -5) n++; return n * this.res * this.res; }   // m² widzianej wolnej podłogi
   // zapomnij większość mapy (po dłuższej jeździe odometria i tak się rozjeżdża)
   forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed, this.hard]) a.fill(0); this.lo.fill(9); this.near.fill(250); this.labels = []; }
@@ -216,12 +249,13 @@ export class HideMap {
   }
 
   /* podgląd: widok z góry wokół robota; ascii do logu (co 10 cm) */
-  draw(ctx, W, H, R, yaw, { seeker = null, spot = null, span = 5 } = {}) {
+  draw(ctx, W, H, R, yaw, { seeker = null, spot = null, span = 5, doors = null } = {}) {
     ctx.fillStyle = "#050607"; ctx.fillRect(0, 0, W, H); const s = H / span, X = (x) => W / 2 + (x - R.x) * s, Y = (z) => H / 2 + (z - R.z) * s, p = this.res * s + 0.6;
     for (let j = 0; j < this.n; j++) { const z = this.origin + j * this.res, yy = Y(z); if (yy < -p || yy > H) continue;
       for (let i = 0; i < this.n; i++) { const c = j * this.n + i, v = this.occ[c], o = this.over[c] > 10; if (!v && !o) continue; const xx = X(this.origin + i * this.res); if (xx < -p || xx > W) continue;
         ctx.fillStyle = v > 35 ? "#e6e9ee" : o ? "#4da3ff" : v < 0 ? "#1b3a2a" : "#555"; ctx.fillRect(xx, yy, p, p); } }
     if (spot) { ctx.strokeStyle = "#ffb020"; ctx.lineWidth = 2; ctx.beginPath(); (spot.path || []).forEach((q, i) => (i ? ctx.lineTo(X(q.x), Y(q.z)) : ctx.moveTo(X(q.x), Y(q.z)))); ctx.stroke(); ctx.fillStyle = "#ffb020"; ctx.beginPath(); ctx.arc(X(spot.x), Y(spot.z), 6, 0, 7); ctx.fill(); }
+    for (const d of doors || []) { ctx.strokeStyle = d.bad ? "#8a5a5a" : "#ff9ff3"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(d.x + d.nz * d.w / 2), Y(d.z - d.nx * d.w / 2)); ctx.lineTo(X(d.x - d.nz * d.w / 2), Y(d.z + d.nx * d.w / 2)); ctx.stroke(); }   // przejścia
     if (seeker) { ctx.fillStyle = "#ff5c5c"; ctx.beginPath(); ctx.arc(X(seeker.x), Y(seeker.z), 6, 0, 7); ctx.fill(); }
     const y = yaw * DEG; ctx.strokeStyle = ctx.fillStyle = "#3ddc84"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(W / 2, H / 2); ctx.lineTo(W / 2 - Math.sin(y) * 16, H / 2 - Math.cos(y) * 16); ctx.stroke(); ctx.beginPath(); ctx.arc(W / 2, H / 2, 5, 0, 7); ctx.fill();
   }
