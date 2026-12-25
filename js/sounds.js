@@ -1,6 +1,6 @@
 // Kocie dźwięki robione na bieżąco w przeglądarce (Web Audio) – bez plików, nic nie trzeba pobierać.
 let ctx = null;
-function ac() {
+export function ac() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === "suspended") ctx.resume();
   return ctx;

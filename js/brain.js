@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.10.3";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.11.0";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -37,6 +37,14 @@ export function parseCommand(text) {
   if (!n) return null;
   if (/^(?:(?:zagrajmy|zabawmy sie|pobawmy sie|bawimy sie) w )?(?:taniec|tanca) stop$/.test(n)) return { intent: "dancestop" };
   if (/\b(stop|stopp|stopuj|stoj|stojj|stan|zatrzymaj|czekaj|poczekaj|przestan|koniec|dosc|starczy|wystarczy|halt|hamuj)\b/.test(n)) return { intent: "stop" };
+  // „zapamiętaj, że…” (notatka, treść z oryginalnego tekstu) – nie mylić z „zapamiętaj: kuchnia” (miejsce)
+  if (/^zapamietaj(?: (?:ze|sobie|cos|to))*$/.test(n)) return { intent: "note", arg: null };
+  { const r = String(text).match(/zapami[eę]taj(?:cie)?(?: sobie)?[,:]? (?:[żz]e(?:by)?) (.+)$/i); if (r) return { intent: "note", arg: r[1].trim() }; }
+  if (/^(?:zapomnij|usun) (?:to|ostatni\w*)/.test(n)) return { intent: "forgetnote" };
+  { const r = n.match(/\b(?:co (?:pamietasz|zapamietales|mialem pamietac|mielismy pamietac)|przypomnij(?: mi| nam)?|co (?:ci )?(?:mowilem|mowilam|mowilismy))\b(?: co| o| ze)?\s*(.*)$/); if (r) return { intent: "recall", arg: r[1].trim() || null }; }
+  if (/(zaprogramuj|programuj|programowani|ukladamy program|strzalki)/.test(n)) return { intent: "program" };
+  if (/(nagraj|nagrywa|powtorz po mnie|papug)/.test(n)) return { intent: "record" };
+  if (/(odtworz|pusc nagranie|zagraj nagranie)/.test(n)) return { intent: "playrec" };
   let m = n.match(/\b(?:to jest|tu jest|tutaj jest|zapamietaj(?: to)?(?: jako)?|nazwij to(?: jako)?)\s+(.+)$/);
   if (m) return { intent: "remember", arg: m[1].trim() };
   m = n.match(/\b(?:jedz|idz|pojedz|podjedz|wracaj|wroc|jedziemy|zawiez sie)\s+(?:do|na|w|we)\s+(.+)$/);
@@ -92,7 +100,7 @@ const COMMAND_PHRASES = ["stop", "stój", "chodź", "chodź do mnie", "przyjedź
   "chowaj się", "schowaj się", "jedź prosto", "do przodu", "do tyłu", "cofnij się", "w lewo", "w prawo", "obróć się", "obróć się w lewo",
   "obróć się w prawo", "zawróć", "zatańcz", "zakręć się", "kręć się w prawo", "kręć się w lewo", "cześć", "miau", "mrucz", "opowiedz żart",
   "pokaż mordkę", "pokaż ekran", "obudź się", "śpij", "gdzie jesteś", "co widzisz", "dobry robot", "brawo", "nie wolno",
-  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
+  "jak się nazywasz", "co umiesz", "zrób sztuczkę", "baba jaga", "zaprogramujmy kotka", "co pamiętasz", "powtórz po mnie", "baba jaga tyłem", "zagrajmy w kotek mówi", "zabawmy się", "w co się bawimy", "jakie znasz zabawy", "taniec stop", "co słychać", "dziękuję", "dzień dobry", "która godzina", "nakarm kotka"];
 function lev(a, b) {
   const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
   let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
@@ -278,7 +286,7 @@ export const MOVES = {
   turnRightSlow:{ l: 0.22, r: -0.22, label: "POWOLI W PRAWO", cue: "powoli w prawo", arrow: "↻" },
   back:         { l: -0.4, r: -0.4, label: "DO TYŁU",       cue: "do tyłu",       arrow: "↓" },
 };
-export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się", sway: "tańczę",
+export const STATE_NAMES = { follow: "idę za Tobą", turnTo: "obracam się", sway: "tańczę", program: "wykonuję program",
   idle: "czekam", come: "jadę do ciebie", find: "szukam cię", chase: "gonię kota",
   hide: "chowam się", hidden: "schowany", trick: "sztuczka", manual: "ruch ręczny", goto: "jadę do miejsca", explore: "zwiedzam",
 };
@@ -356,6 +364,8 @@ export class Brain {
   turnBy(deg, now, yaw = 0, ms = 2600) { this.reset("turnTo", now, yaw); this.turnB = yaw + deg; this.turnMs = ms; }
   // kołysanie w miejscu wokół kierunku home (°), żeby przód został zwrócony do ludzi
   startSway(home, now, yaw = 0) { this.reset("sway", now, yaw); this.turnB = home; }
+  // program ze strzałek: steps z program.js; robot jedzie dokładnie tak, jak ułożono, i niczego sam nie omija
+  startProgram(steps, now, yaw = 0) { this.reset("program", now, yaw); this.local = true; this.pg = { steps: [...steps], i: 0, on: -1, head: yaw, t: now, turnEnd: now, from: null, fail: null, done: false }; }
   startTrick(name, now, yaw = 0) { this.reset("trick", now, yaw); this.seq = (TRICKS[name] || TRICKS.wiggle).map((x) => x.slice()); this.seqI = 0; this.seqT = now; }
 
   // Jazda do miejsca z mapy. opts: { arriveSay, finalState }
@@ -449,6 +459,7 @@ export class Brain {
         return out("stop");
       }
       case "sway": { const mv = this.turnToB(this.turnB + (Math.floor((now - this.t0) / 900) % 2 ? 14 : -14), 6); return out(mv || "stop"); }
+      case "program": return this.runProgram(ctx);
       case "turnTo": {   // obrót w miejscu w stronę this.turnB (zabawy)
         const mv = now - this.t0 < this.turnMs ? this.turnToB(this.turnB, 8) : null; if (mv) return out(mv); this.state = "idle"; return out("stop");
       }
@@ -705,6 +716,30 @@ export class Brain {
     if (now - Q[0].t < 3400) return false; let on = 0, a = Infinity, b = -Infinity; for (let i = 1; i < Q.length; i++) { on += Q[i - 1].on * (Q[i].t - Q[i - 1].t); a = Math.min(a, Q[i].y); b = Math.max(b, Q[i].y); }
     if (on < 900 || b - a > 4) return false; this.turnQ = []; return true;
   }
+  /* ---------- program ze strzałek ----------
+     Przeszkoda: człowiek – czeka, aż odejdzie; ściana albo mebel – staje i kończy, z zaznaczonym krokiem do poprawienia. */
+  runProgram(ctx) {
+    const { now, yaw, inp, out } = ctx, cfg = this.cfg, hz = this.navTick(ctx), g = this.pg, s = g.steps[g.i]; this.detail = `krok ${Math.min(g.i + 1, g.steps.length)} z ${g.steps.length}`;
+    const fail = (why, say) => { g.fail = g.i; g.why = why; this.ev("program", { fail: g.i, why, of: g.steps.length }); return out("stop", say, true); }, next = () => { g.i++; return out("stop"); };
+    if (g.jam) { if (g.jam === "drive" && now - g.back < 550) return out("back"); return fail("jam", "Coś mnie zablokowało. Popraw program."); }   // cofa się tylko tam, skąd przed chwilą przyjechał
+    if (!s) { g.done = true; this.ev("program", { done: g.steps.length }); return out("stop", "Udało się! Dojechałem.", true); }
+    if (g.on !== g.i) { g.on = g.i; g.t = now; g.spin = 0; g.block = 0; if (s === "L") g.head += 90; else if (s === "R") g.head -= 90; else if (s === "U") g.head += 180; if (s !== "F" || !g.from) g.from = s === "F" ? { x: hz.odo.x, z: hz.odo.z } : null; }
+    if (s === "M") return now - g.t > (g.wait || 1300) ? next() : out("stop");
+    if (s !== "F") {   // obroty
+      if (now - g.t > (s === "W" ? 20000 : 9000)) return fail("turn", "Nie mogę się obrócić.");
+      const mv = this.turnToB(g.head + (s === "W" ? 90 * Math.min(4, g.spin + 1) : 0), 5); if (mv) return out(mv);
+      if (s === "W" && ++g.spin < 4) return out("stop"); g.turnEnd = now; return next();
+    }
+    if (!hz.lastDepth || hz.lastDepth.t < g.turnEnd + 120) { this.detail = "patrzę, czy droga wolna"; return now - g.t > 12000 ? fail("blind", "Nie widzę drogi. Spróbuj jeszcze raz.") : out("stop"); }   // pomiar sprzed obrotu nic nie mówi o nowym kierunku
+    const a = (g.head * Math.PI) / 180, d = -(hz.odo.x - g.from.x) * Math.sin(a) - (hz.odo.z - g.from.z) * Math.cos(a), more = g.steps[g.i + 1] === "F";
+    if (d >= 0.3 - (more ? 0 : 0.02)) { if (!more) return next(); g.from = { x: g.from.x - 0.3 * Math.sin(a), z: g.from.z - 0.3 * Math.cos(a) }; g.i++; g.on = g.i; g.t = now; }   // kilka strzałek w przód: jedzie płynnie, bez stawania
+    if (hz.gap < cfg.hideStop + 0.04) {
+      if ((inp.dets || []).some((q) => q.cls === CLS.person && q.h > 0.4 && Math.abs(q.cx) < 0.6)) g.whoT = now; const who = now - (g.whoT || -1e9) < 2500; if (!g.block || who !== g.who) g.block = now; g.who = who; if (who) { if (!(now - this.sorryT < 15000)) { this.sorryT = now; return out("stop", "Stoisz mi na drodze."); } this.detail = "czekam, aż ktoś odejdzie"; }
+      return now - g.block > (who ? 12000 : 900) ? fail(who ? "person" : "wall", who ? "Ktoś ciągle stoi mi na drodze." : "Ojej, tu jest przeszkoda! Popraw program.") : out("stop");
+    }
+    g.block = 0; if (now - g.t > 12000) return fail("slow", "Nie mogę dojechać dalej.");
+    return out(this.driveToward(g.head, { ...ctx, blocked: false, slowZone: hz.gap < 0.6 }, 0.42));
+  }
   /* ---------- utknięcie: silniki pracują, a robot się nie rusza (inp.stalled: "drive" | "turn", patrz stall.js) ----------
      Stop, kawałek do tyłu i inna droga; przy trzecim razie w 25 s poddaje się i staje na dobre. */
   unstick(ctx, visible = null) {
@@ -713,6 +748,7 @@ export class Brain {
       this.stalls = this.stalls.filter((t) => now - t < 25000); this.stalls.push(now);
       this.ev("stall", { gap: this.hz && Number.isFinite(this.hz.gap) ? +this.hz.gap.toFixed(2) : null, kind: inp.stalled, state: this.state, sub: this.sub, n: this.stalls.length });
       if (this.state === "manual" || this.state === "trick") return out("stop", "Coś mnie blokuje.", true);
+      if (this.state === "program") { this.pg.jam = inp.stalled; this.pg.back = now; return null; }
       if (visible && this.state !== "hide" && visible.h > 0.6 && inp.stalled === "drive" && (this.state === "chase" || visible.bot == null || personDist(visible, this.cfg) < 1.1)) return out("stop", this.state === "chase" ? "Mam cię, kocie!" : "Jestem!", true);   // oparł się o cel
       if (this.hz && this.sub === "check" && inp.stalled !== "drive") this.hz.jam = true;   // w kryjówce nie da się obrócić: nie próbuj dalej, oceń z mapy
       if (this.stalls.length >= (inp.stalled === "drive" ? 3 : 5)) { this.state = "idle"; this.sub = null; this.final = null; return out("stop", "Utknąłem!"); }

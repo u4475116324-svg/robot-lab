@@ -158,7 +158,7 @@ export function smallTalk(intent, { pet = null, now = new Date(), rnd = Math.ran
   const h = now.getHours(), m = now.getMinutes();
   switch (intent) {
     case "greet": return pick([h < 18 && h > 4 ? "Dzień dobry!" : "Dobry wieczór!", "Cześć! Pobawimy się?", `Cześć, tu ${name}!`, "Hej, miło cię widzieć!"], rnd);
-    case "games": return "Znam Babę Jagę, Babę Jagę tyłem, taniec stop i kotek mówi. Umiem też bawić się w chowanego. Powiedz: zabawmy się, a coś wylosuję.";
+    case "games": return "Znam Babę Jagę, Babę Jagę tyłem, taniec stop i kotek mówi. Umiem też bawić się w chowanego. Możesz mnie też zaprogramować strzałkami. Powiedz: zabawmy się, a coś wylosuję.";
     case "howareyou": return pet && pet.hunger > 0.6 ? "Trochę głodny jestem. Masz rybkę?" : pick(["Świetnie! Chcesz się pobawić?", "Dobrze, a u ciebie?", "Czekam, aż ktoś się ze mną pobawi."], rnd);
     case "thanks": return pick(["Proszę bardzo!", "Nie ma za co!"], rnd);
     case "bye": return pick(["Pa, pa! Wracaj szybko.", "Do zobaczenia!"], rnd);
@@ -178,7 +178,7 @@ const NOISE = /(?<!\p{L})(m+r+|mr+|mrau|miau|mniam|hi+|ha+|bip|gr+|łu{2,}|wi{3,
 export function forVoice(text) { const t = String(text).replace(NOISE, "").trim(); if (!/\p{L}/u.test(t)) return ""; return t[0].toUpperCase() + t.slice(1); }
 
 /* ---------- ikona w rogu mordki: co robot robi i czy zrozumiał ---------- */
-const ICON = { come: ["🚶", "jadę do Ciebie"], follow: ["🚶", "idę za Tobą"], find: ["🔍", "szukam Cię"], chase: ["🐈", "szukam kota"], hide: ["📦", "chowam się"], hidden: ["🤫", "schowany"], explore: ["🧭", "zwiedzam"], goto: ["📍", "jadę do miejsca"], manual: ["🕹️", "jadę, jak każesz"], turnTo: ["👀", "patrzę na Ciebie"], trick: ["✨", "sztuczka"], sway: ["🎵", "tańczę"] };
+const ICON = { come: ["🚶", "jadę do Ciebie"], follow: ["🚶", "idę za Tobą"], find: ["🔍", "szukam Cię"], chase: ["🐈", "szukam kota"], hide: ["📦", "chowam się"], hidden: ["🤫", "schowany"], explore: ["🧭", "zwiedzam"], goto: ["📍", "jadę do miejsca"], manual: ["🕹️", "jadę, jak każesz"], turnTo: ["👀", "patrzę na Ciebie"], trick: ["✨", "sztuczka"], sway: ["🎵", "tańczę"], program: ["🧩", "wykonuję program"] };
 const PHASE = { intro: ["📢", "zasady"], count: ["🙈", "nie patrzę"], rhyme: ["🙈", "nie patrzę"], away: ["🙈", "odwracam się"], music: ["🎵", "gra muzyka"], back: ["👀", "zaraz patrzę"], settle: ["✋", "stop!"], look: ["👀", "patrzę, kto się rusza"], caught: ["☝️", "ktoś się ruszył"], ask: ["👀", "patrzę, co robicie"], note: ["⭐", "wynik"] };
 // note: { kind: "what" | "name", heard } – ostatnia niezrozumiana wypowiedź; zwraca { icon, text, ask }
 export function statusIcon({ state = "idle", phase = null, asleep = false, stuck = false, hush = false, thinking = false, talking = false, mic = false, live = false, note = null } = {}) {
@@ -196,9 +196,10 @@ export function statusIcon({ state = "idle", phase = null, asleep = false, stuck
 }
 
 /* ---------- oszczędzanie: co ile ms liczyć klatkę z kamery (0 = pełna prędkość, tylko w jeździe) ---------- */
-export function paceMs({ state = "idle", phase = null, pose = false, poseTest = false, asleep = false } = {}) {
+export function paceMs({ state = "idle", phase = null, pose = false, poseTest = false, toys = false, asleep = false } = {}) {
   if (phase) return pose ? (phase === "ask" ? 110 : 300) : /look|settle|back/.test(phase) ? 150 : 450;   // poza chwilą „patrzę” gra nie potrzebuje obrazu
   if (poseTest) return 130;
+  if (toys) return 150;
   if (state === "idle") return asleep ? 1200 : 220;
   return state === "hidden" ? 250 : /^(turnTo|trick|sway)$/.test(state) ? 150 : 0;
 }
