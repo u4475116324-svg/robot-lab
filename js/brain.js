@@ -1,8 +1,9 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HomeView, isHome } from "./homeview.js?v=0.14.0";
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.14.0";
+import { StartPlan, planPoints } from "./relocate.js?v=0.15.0";
+import { HomeView, isHome } from "./homeview.js?v=0.15.0";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.15.0";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -768,7 +769,7 @@ export class Brain {
       if (this.state === "program") { this.pg.jam = inp.stalled; this.pg.back = now; return null; }
       if (visible && this.state !== "hide" && visible.h > 0.6 && inp.stalled === "drive" && (this.state === "chase" || visible.bot == null || personDist(visible, this.cfg) < 1.1)) return out("stop", this.state === "chase" ? "Mam cię, kocie!" : "Jestem!", true);   // oparł się o cel
       if (this.hz && this.sub === "check" && inp.stalled !== "drive") this.hz.jam = true;   // w kryjówce nie da się obrócić: nie próbuj dalej, oceń z mapy
-      if (this.tour() && (inp.stalled === "drive" || inp.pushed) && this.stalls.length < 6) { this.unmoved({ since: inp.stillFrom || now - 1100, push: 0 }, now, ctx.yaw); return null; }   // zwiedzanie: zapamiętaj „tędy nie” i objedź
+      if (this.tour() && (inp.stalled === "drive" || inp.pushed) && this.stalls.length < 6) { this.unmoved({ since: inp.stillFrom || now - 1100, push: 0, straight: inp.stalled === "drive" }, now, ctx.yaw); return null; }   // zwiedzanie: zapamiętaj „tędy nie” i objedź
       if (this.stalls.length >= (this.tour() ? 6 : inp.stalled === "drive" ? 3 : 5)) { this.state = "idle"; this.sub = null; this.final = null; return out("stop", "Utknąłem!"); }
       this.un = { t: now, kind: inp.stalled, blind: inp.stalled === "drive" && !!(this.hz && this.hz.frontAt) && this.hz.gap > 0.5, dir: ctx.freerTurn() === "turnLeft" ? "turnLeftSlow" : "turnRightSlow" };
       if (this.hz && (this.state === "hide" || this.local)) {   // odometria liczyła jazdę, której nie było: cofnij ją i zapisz przeszkodę na mapie
@@ -936,10 +937,14 @@ export class Brain {
       const cp = camAt(h, D.yaw); if (D.sure !== false) { hz.map.integrate(D.pts, cp.x, cp.z, D.yaw, cfg.hfovDeg || 51, o); hz.sureN++; } else if ((this.sub === "scout" || this.sub === "pause") && hz.later.length < 40) hz.later.push([D, cp, o]);
       // pod krzesła i stoły nie wjeżdżam: liczy się też to, co wisi nad podłogą (blat, siedzisko) – chyba że już pod czymś stoję
       hz.front = this.nearFront(corridorFront(D.pts, cfg.robotW / 2 + 0.02, !cfg.under && !hz.map.isUnder(hz.odo.x, hz.odo.z) ? 1.0 : cfg.robotH + 0.03), D.pts.minF || 0, cp, D.yaw);
+      if (cfg.preciseHome && this.state === "explore" && !inp.pose && D.sure !== false && !(D.rate > 25)) {   // dokładny powrót: pomiary z rozglądania przy starcie i z ostatniego rozglądania
+        const S = { pts: D.pts, x: cp.x, z: cp.z, yaw: D.yaw }; if (!this.visited.length && (hz.startS || (hz.startS = [])).length < 24 && !(this.sub !== "pause" && this.sub !== "look")) hz.startS.push(S); if (this.hc && this.hc.S && this.hc.at && D.t > this.hc.at + 150) this.hc.S.push(S);
+      }
       hz.frontAt = { x: h.x, z: h.z };
       if (D.people && D.people.length) {   // ludzi nie ma na mapie; przez chwilę pamiętamy, gdzie stali, żeby nie zawadzić bokiem przy omijaniu
         const a = (D.yaw * Math.PI) / 180, S = Math.sin(a), C = Math.cos(a), G = new Map(); for (let k = 0; k < D.pts.length; k += 3) { const X = D.pts[k], F = D.pts[k + 1], hh = D.pts[k + 2]; if (hh < 0.08 || hh > 0.6 || F > 1.6 || F < 0.1) continue; const az = (Math.atan2(X, F) * 180) / Math.PI; if (!D.people.some((q) => Math.abs(az - q.az) < q.half + 2)) continue; const x = cp.x - S * F + C * X, z = cp.z - C * F - S * X; G.set(Math.round(x / 0.05) + "," + Math.round(z / 0.05), [x, z]); }
-        if (G.size) hz.men = { t: now, p: [...G.values()] };
+        if (G.size) { hz.men = { t: now, p: [...G.values()] }; const c = hz.men.p.reduce((q, v) => [q[0] + v[0] / hz.men.p.length, q[1] + v[1] / hz.men.p.length], [0, 0]); hz.menAt = (hz.menAt || []).filter((q) => now - q.t < 60000); if (!hz.menAt.some((q) => Math.hypot(q.x - c[0], q.z - c[1]) < 0.3 && (q.t = now))) hz.menAt.push({ x: c[0], z: c[1], t: now });
+          for (const q of hz.map.bans) if (q.man && Math.hypot(q.x - c[0], q.z - c[1]) < 0.7) q.until = Math.max(q.until, now + 45000); }   // dopóki go widać, zakaz obok niego trwa
       }
     }
     if (hz.frontAt && hz.front < 1.5) { const a = (hz.lastDepth.yaw * Math.PI) / 180; hz.gap = Math.max(0.05, hz.front - Math.max(0, -(hz.odo.x - hz.frontAt.x) * Math.sin(a) - (hz.odo.z - hz.frontAt.z) * Math.cos(a))); } else hz.gap = hz.front;   // od zdjęcia minęło ok. 0,4 s: odejmij to, co robot już przejechał
@@ -990,6 +995,9 @@ export class Brain {
       const want = wrapDeg(b - D.yaw), g = gapAim(D.pts, { want, half, pass, camF: cfg.camFwd || 0, need: 0.55 }); hz.aim = g;
       if (g && Math.abs(g.a - want) < 32 && !(hz.gap < 0.16)) { hz.blockT = 0; this.detail = "przeciskam się"; return this.driveToward(D.yaw + g.a, { ...ctx, blocked: false, slowZone: true }, 0.3); }
     }
+    if (this.tour() && hz.gap < cfg.hideStop && D && Math.abs(wrapDeg(yaw - D.yaw)) > 13) {   // pomiar sprzed obrotu mówi o innym kierunku: zapytaj mapę, a gdy i ona mówi „blisko”, poczekaj na świeży
+      const f = yaw * Math.PI / 180, a = hz.map.ahead(hz.odo.x - Math.sin(f) * (cfg.camFwd || 0), hz.odo.z - Math.cos(f) * (cfg.camFwd || 0), yaw, cfg.robotW / 2); if (err < 28) return a > 0.3 ? this.driveToward(b, { ...ctx, blocked: false, slowZone: true }, 0.3) : "stop";
+    }
     if (this.tour() && hz.gap < cfg.hideStop && err < 28) { const man = this.personAhead(ctx.inp); if (man) this.sorry(now); this.av = { step: "think", t: now, n: hz.depthN, g: [], man }; return "stop"; }
     if (hz.gap < cfg.hideStop && err < 28) {
       if (!hz.blockT) { hz.blockT = now; hz.blockN = hz.depthN; }
@@ -1023,11 +1031,14 @@ export class Brain {
       if (d === "left" || d === "right") this.lastSide = d === "left" ? -1 : 1;
       hz.map.forget(); this.visited = []; this.sub = null; return out("stop");
     }
-    const plan = () => { hz.planT = now; hz.planN = hz.depthN; if (this.room) { this.findDoors(); if (this.room === "other") { const s = this.doorSpot(); if (s) { hz.trusting = false; return (hz.spot = s); } } } const o = { gates: this.room === "stay" ? hz.doors : null, visited: this.visited, radius: cfg.robotW / 2 + 0.02, under: cfg.under, yaw: ctx.yaw, keep: hz.spot, sure: this.state === "explore" ? 1.9 : 0 }; const go = this.sub === "travel"; hz.spot = go && hz.trusting ? null : hz.map.frontier(hz.odo, o); if (hz.spot) hz.trusting = false; else if (hz.trusting && go || (!go && (hz.trustN = (hz.trustN || 0) + 1) <= 3)) { hz.spot = hz.map.frontier(hz.odo, { ...o, sure: 0, trust: 1.3 }); hz.trusting = !!hz.spot; } return hz.spot; };
+    const plan = () => { hz.planT = now; hz.planN = hz.depthN; if (this.room) { this.findDoors(); if (this.room === "other") { const s = this.doorSpot(); if (s) { hz.trusting = false; return (hz.spot = s); } } } const o = { gates: this.room === "stay" ? (hz.doors || []).filter((d) => d.w >= 0.66) : null, visited: this.visited, radius: cfg.robotW / 2 + 0.02, under: cfg.under, yaw: ctx.yaw, keep: hz.spot, sure: this.state === "explore" ? 1.9 : 0 }; const go = this.sub === "travel"; hz.spot = go && hz.trusting ? null : hz.map.frontier(hz.odo, o); if (hz.spot) hz.trusting = false; else if (hz.trusting && go || (!go && (hz.trustN = (hz.trustN || 0) + 1) <= 3)) { hz.spot = hz.map.frontier(hz.odo, { ...o, sure: 0, trust: 1.3 }); hz.trusting = !!hz.spot; } return hz.spot; };
     if (this.sub === "next") {
-      hz.spot = null; const s = plan();
+      hz.spot = null; const s = hz.map.snug && (hz.snugN = (hz.snugN || 0) + 1) > 4 ? (hz.spot = null) : plan();   // wąskich miejsc sprawdza najwyżej kilka
       this.ev("explore", { odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], goal: s ? [+s.x.toFixed(2), +s.z.toFixed(2)] : null, len: s ? +s.len.toFixed(1) : null, stops: this.visited.length, sure: hz.sureN, of: hz.depthN, ...(this.visited.length % 3 === 1 || !s ? { map: hz.map.ascii(hz.odo, null, s) } : {}) });
       if (s) { this.sub = "travel"; this.phaseT = now; return out("stop"); }
+      if (this.state === "explore" && this.tour() && !hz.map.snug) {   // szerokie drogi się skończyły: teraz sprawdź węższe przejazdy (przy stołach i między meblami)
+        hz.map.snug = true; hz.map.bans = hz.map.bans.filter((q) => q.man || q.n !== 1); this.visited = this.visited.filter((v) => !v.gave); const w = plan(); this.ev("narrow", { goal: w ? [+w.x.toFixed(2), +w.z.toFixed(2)] : null }); if (w) { this.sub = "travel"; this.phaseT = now; return out("stop"); }
+      }
       // mapa pusta albo robot „zamurowany” błędami głębi: kawałek jazdy w wolną stronę i rozejrzyj się stamtąd (kilka razy)
       const tour2 = this.state === "explore";   // zwiedzanie: mapy nie zapominamy, na koniec wracamy
       if (tour2 && hz.wanders < 2) { hz.wanders++; hz.map.soften(hz.odo.x, hz.odo.z, 0.8); if (plan()) { this.sub = "travel"; this.phaseT = now; return out("stop"); } if (hz.map.freeArea() < 1.5) { this.sub = "wander"; this.phaseT = now; return out("stop"); } }
@@ -1091,20 +1102,32 @@ export class Brain {
   unmoved(u, now, yaw) {
     const hz = this.hz, q = hz.hist.find((h) => h.t >= u.since) || hz.hist[0]; if (!q) return; const d = Math.hypot(q.x - hz.odo.x, q.z - hz.odo.z); this.shiftOdo(q.x - hz.odo.x, q.z - hz.odo.z); for (const h of hz.hist) if (h.t > u.since) { h.x = q.x; h.z = q.z; } hz.moved = 0;
     this.ev("unmoved", { push: Math.round(u.push), back: +d.toFixed(2), gap: Number.isFinite(hz.gap) ? +hz.gap.toFixed(2) : null }); if (!this.tour() || this.un) return;
-    if (!this.av || this.av.step !== "back") this.av = { step: "ban", t: now, yaw, hit: true };
+    if (this.av && this.av.step === "back") return;
+    // z przodu wolno, a koła stoją: pewnie próg albo brzeg dywanu. Raz w danym miejscu: cofnij się i weź rozpęd.
+    const K = hz.kicks || (hz.kicks = []), here = K.some((k) => Math.hypot(k.x - hz.odo.x, k.z - hz.odo.z) < 0.6); if (this.av && this.av.step === "kick") hz.kickFail = (hz.kickFail || 0) + 1;
+    const man = (hz.menAt || []).some((q) => now - q.t < 60000 && Math.hypot(q.x - hz.odo.x, q.z - hz.odo.z) < 1.6) || hz.map.bans.some((q) => q.man);   // przy ludziach nigdy nie bierze rozpędu
+    if (u.straight !== false && !man && hz.gap > 0.6 && !here && (hz.kickFail || 0) < 2) { K.push({ x: hz.odo.x, z: hz.odo.z }); this.ev("kick", {}); this.av = { step: "run", t: now, yaw }; return; }
+    this.av = { step: "ban", t: now, yaw, hit: true };
   }
   avoid(ctx) {
     const { now, yaw } = ctx, hz = this.hz, cfg = this.cfg, A = this.av, D = hz.lastDepth, F = [-Math.sin((yaw * Math.PI) / 180), -Math.cos((yaw * Math.PI) / 180)];
+    if (A.step === "run") { this.detail = "cofam się, żeby wziąć rozpęd"; if (now - A.t < 650) return "back"; if (now - A.t < 850) return "stop"; A.step = "kick"; A.t = now; }
+    if (A.step === "kick") {
+      this.detail = "biorę rozpęd"; if (now - A.t > 1200 && ctx.inp.still) { this.unmoved({ since: ctx.inp.still, push: 0 }, now, yaw); if (this.av && this.av.step === "ban") return "stop"; }   // rozpęd nic nie dał: tędy nie
+      if (now - A.t > 1200 || hz.gap < 0.3) { this.av = null; hz.avT = now; return null; }
+      const e = -wrapDeg(A.yaw - this.yawLead), w = Math.max(-0.1, Math.min(0.1, e * 0.01)); this.motor = { l: +(0.85 + w).toFixed(2), r: +(0.85 - w).toFixed(2) }; return "slow";
+    }
     if (A.step === "think") {   // spokojnie: trzy świeże pomiary na postoju, zamiast decyzji z jednego
       this.detail = "coś stoi na drodze, przyglądam się"; if (hz.depthN !== A.n) { A.n = hz.depthN; if (D.t > A.t + 150) A.g.push(hz.gap); }
-      if (A.g.length < 3 && now - A.t < 2600) return "stop";
+      const G = A.g, n = G.length, clear = n >= 2 && G.slice(-2).every((g) => g > 0.6), shut = n >= 2 && G.every((g) => g < 0.3);
+      if (n < 3 && !clear && !shut && now - A.t < 2600) return "stop";   // zgodne dwa pomiary wystarczą, przy sprzecznych potrzebny trzeci
       if (A.g.length >= 2 && A.g.slice(-2).every((g) => g > 0.45) && !A.man) { this.av = null; this.ev("avoid", { why: "pomyłka", g: A.g.map((g) => (Number.isFinite(g) ? +g.toFixed(2) : null)) }); return null; }   // jednak wolne
       A.step = "ban";
     }
     if (A.step === "ban") {
       const men = hz.men && now - hz.men.t < 3000 ? hz.men.p.filter((q) => Math.hypot(q[0] - hz.odo.x, q[1] - hz.odo.z) < 1.1) : []; let b;
       if ((A.man || men.length) && !A.hit) {   // człowiek: zakaz tam, gdzie go widać, ale tylko na chwilę – pewnie się przesunie
-        const P = men.length ? men : [[hz.odo.x + F[0] * 0.4, hz.odo.z + F[1] * 0.4]], cx = P.reduce((s, q) => s + q[0], 0) / P.length, cz = P.reduce((s, q) => s + q[1], 0) / P.length; b = hz.map.ban(cx, cz, Math.min(0.4, Math.max(0.2, ...P.map((q) => Math.hypot(q[0] - cx, q[1] - cz)))), now + 20000, true);
+        const P = men.length ? men : [[hz.odo.x + F[0] * 0.4, hz.odo.z + F[1] * 0.4]], cx = P.reduce((s, q) => s + q[0], 0) / P.length, cz = P.reduce((s, q) => s + q[1], 0) / P.length; b = hz.map.ban(cx, cz, Math.min(0.4, Math.max(0.2, ...P.map((q) => Math.hypot(q[0] - cx, q[1] - cz) + 0.04))), now + 45000, true);
       } else { const d = (cfg.camFwd || 0) + (A.hit ? 0.17 : Math.max(0.2, Math.min(0.4, Number.isFinite(hz.gap) ? hz.gap + 0.08 : 0.3))); b = hz.map.ban(hz.odo.x + F[0] * d, hz.odo.z + F[1] * d, 0.13, now + 150000); const again = A.hit && (hz.hitP || []).some((q) => Math.hypot(q.x - b.x, q.z - b.z) < 0.75); if (A.hit) (hz.hitP || (hz.hitP = [])).push({ x: b.x, z: b.z }); if (A.hit) for (const o of again ? [-0.7, -0.46, -0.22, 0.22, 0.46, 0.7] : [-0.22, 0.22]) hz.map.bans.push({ x: hz.odo.x + F[0] * d - F[1] * o, z: hz.odo.z + F[1] * d + F[0] * o, r: 0.12, until: now + (again ? 150000 : 60000), man: false, n: 0 }); }   // kamera tego nie widziała, więc nie wiadomo, jak szerokie: na minutę zamknij też boki, a po drugim stuknięciu obok (szyba) cały szeroki pas
       this.ev("avoid", { why: A.hit ? "oparł się" : b.man ? "człowiek" : "przeszkoda", at: [+b.x.toFixed(2), +b.z.toFixed(2)], r: +b.r.toFixed(2), n: b.n, odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)] });
       A.step = "back"; A.t = now; A.yaw0 = yaw;
@@ -1112,11 +1135,13 @@ export class Brain {
     if (A.step === "back") {   // miejsce na obrót
       this.detail = "cofam się kawałek"; if (now - A.t < (A.hit ? 700 : 500)) return "back";
       const P = hz.peekP; if (P && now - P.t < 12000 && Math.hypot(P.x - hz.odo.x, P.z - hz.odo.z) < 0.35) return this.avoided(now); hz.peekP = { t: now, x: hz.odo.x, z: hz.odo.z };
-      A.step = "peek"; A.i = 0; const s = ctx.freerTurn() === "turnLeft" ? 1 : -1; A.side = [s * 45, -s * 45]; A.at = 0;
+      A.step = "peek"; A.i = 0; A.at = 0; const goal = this.sub === "home" ? { x: 0, z: 0 } : hz.spot, r = goal && hz.map.route(hz.odo, goal, { radius: cfg.robotW / 2 + 0.02, under: cfg.under }), ok = r && r.path.length > 4 && Math.hypot(r.x - goal.x, r.z - goal.z) < 0.5, rel = ok ? wrapDeg(this.bearingTo(this.pathTarget(r.path, 0.45)) - yaw) : null;
+      if (ok && hz.map.seenPath(r.path)) { this.ev("detour", { rel: Math.round(rel), len: +r.path.reduce((q, p, i) => q + (i ? Math.hypot(p.x - r.path[i - 1].x, p.z - r.path[i - 1].z) : 0), 0).toFixed(1) }); return this.avoided(now); }   // mapa zna już objazd: jedź, bez zerkania na boki
+      const s = rel != null && Math.abs(rel) > 12 ? Math.sign(rel) : ctx.freerTurn() === "turnLeft" ? 1 : -1; A.side = [s * (rel != null ? Math.max(40, Math.min(90, Math.abs(rel))) : 45)]; if (hz.map.unseen(hz.odo.x, hz.odo.z, yaw - s * 50, 1.2)) A.side.push(-s * 45);   // druga strona tylko, gdy jeszcze jej nie widział
     }
     this.detail = "szukam objazdu"; const mv = A.at ? null : this.turnToB(A.yaw0 + A.side[A.i], 9); if (mv && now - A.t < 9000) return mv; if (!A.at) A.at = now;
     if (D.t < A.at + 120 && now - A.at < 1500) return "stop";
-    if (A.i === 0 && !(hz.gap > 0.75)) { A.i = 1; A.at = 0; A.t = now; return "stop"; }   // po tej stronie ciasno: zerknij też na drugą
+    if (A.i === 0 && A.side.length > 1 && !(hz.gap > 0.75)) { A.i = 1; A.at = 0; A.t = now; return "stop"; }   // po tej stronie ciasno: zerknij też na drugą
     return this.avoided(now);
   }
   sorry(now) { if (!(now - this.sorryT < 15000)) { this.sorryT = now; this.navSay = "Stoisz mi na drodze."; } }
@@ -1124,16 +1149,42 @@ export class Brain {
   // po ominięciu: nowa trasa; ten sam cel zablokowany trzeci raz = odpuść go
   afterAvoid(ctx) {
     const { now, out } = ctx, hz = this.hz, s = hz.spot; hz.blockT = hz.backT = 0; hz.planT = -1e9; hz.planN = -1; hz.spot = null; if (this.sub === "home") { hz.homeN++; return out("stop"); }
-    if (s) { const G = hz.goalF || (hz.goalF = []), o = G.find((q) => Math.hypot(q.x - s.x, q.z - s.z) < 0.6); if (o) o.n++; else G.push({ x: s.x, z: s.z, n: 1 }); if (o && o.n >= 3) { this.visited.push({ x: s.x, z: s.z }); if (s.door) s.door.bad = true; o.n = 0; this.ev("giveup", { goal: [+s.x.toFixed(2), +s.z.toFixed(2)] }); } }
+    if (s) { const G = hz.goalF || (hz.goalF = []), o = G.find((q) => Math.hypot(q.x - s.x, q.z - s.z) < 0.6); if (o) o.n++; else G.push({ x: s.x, z: s.z, n: 1 }); if (o && o.n >= 3) { this.visited.push({ x: s.x, z: s.z, gave: !hz.map.snug }); if (s.door) s.door.bad = true; o.n = 0; this.ev("giveup", { goal: [+s.x.toFixed(2), +s.z.toFixed(2)] }); } }
     if (this.sub === "travel") this.phaseT = Math.max(this.phaseT, now - 12000); return out("stop");
   }
+  lookFine(ctx) { this.hz.hunt = null; this.hz.fine = this.hz.fine || { k: 0, t: ctx.now, top: null }; this.hc = { i: 0, v: [], yaw0: ctx.yaw, at: 0, t: ctx.now, n: 6, S: [] }; }
+  // Dokładny powrót: po rozejrzeniu się przykłada nowe pomiary do układu przeszkód zapamiętanego przy starcie (relocate.js), poprawia licznik,
+  // podjeżdża i potwierdza wzrokiem. Gdy widok nie pasuje, próbuje następnego możliwego miejsca (najwyżej trzy).
+  fineHome(ctx, end) {
+    const { now, out } = ctx, hz = this.hz, H = hz.fine, cfg = this.cfg, L = hz.lastLook; this.detail = "ustalam, gdzie dokładnie jest start";
+    if (L && L !== H.seen) {
+      H.seen = L; H.go = null; const P0 = [], P = []; for (const q of hz.startS) planPoints(q.pts, q.x, q.z, q.yaw, P0); for (const q of L.S || []) planPoints(q.pts, q.x, q.z, q.yaw, P); const plan = H.plan || (H.plan = new StartPlan(P0)), m = P.length > 300 ? plan.match(P, H.top ? 0.8 : 2.4) : null, off = m ? Math.hypot(m.dx, m.dz) : 9;
+      this.ev("relocate", { look: +L.m.toFixed(2), ...(m ? { dx: +m.dx.toFixed(2), dz: +m.dz.toFixed(2), s: +m.s.toFixed(2), gap: +m.gap.toFixed(2) } : {}), odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], k: H.k });
+      const sureLook = L.m >= 0.62, near = Math.hypot(hz.odo.x + (m ? m.dx : 0), hz.odo.z + (m ? m.dz : 0));
+      if (m && m.s > 0.25 && ((H.top && off < 0.45 && L.m > 0.42) || (L.ok && off < 1))) {   // drugie rozejrzenie się potwierdza: ostatnia mała poprawka
+        this.shiftOdo(m.dx, m.dz); if (near < 0.22 || H.last) return end("Koniec zwiedzania, jestem dokładnie na starcie."); H.last = true; H.go = { t: now }; this.startMap();
+      } else if (H.last || (H.top && sureLook)) return end("Koniec zwiedzania, jestem na starcie.");
+      else {
+        if (!H.top) { H.top = m ? m.top.filter((q) => q.s > 0.2).slice(0, 3) : []; H.used = { dx: 0, dz: 0 }; }
+        const c = H.top[H.k++]; if (!c || now - H.t > 150000) return end(L.ok ? "Koniec zwiedzania, jestem na starcie." : "Koniec zwiedzania, jestem chyba blisko startu.");
+        this.shiftOdo(c.dx - H.used.dx, c.dz - H.used.dz); H.used = c; H.go = { t: now }; this.startMap();
+      }
+    }
+    if (!H.go) { this.lookFine(ctx); return out("stop"); }
+    const d = Math.hypot(hz.odo.x, hz.odo.z); if (d < 0.12 || now - H.go.t > 25000) { if (H.last) return end("Koniec zwiedzania, jestem dokładnie na starcie."); this.lookFine(ctx); return out("stop"); }
+    if (!H.go.path || now - H.go.pt > 1500) { H.go.pt = now; const r = hz.map.route(hz.odo, { x: 0, z: 0 }, { radius: cfg.robotW / 2 + 0.02, under: cfg.under }); H.go.path = r && Math.hypot(r.x, r.z) < 0.25 ? r : { x: 0, z: 0, path: [{ x: hz.odo.x, z: hz.odo.z }, { x: 0, z: 0 }] }; }
+    const mv = this.followPath(H.go.path, ctx, 0.36); if (mv === "replan") { H.go.path = null; return out("stop"); } if (mv === "arrived") { if (H.last) return end("Koniec zwiedzania, jestem dokładnie na starcie."); this.lookFine(ctx); return out("stop"); } return out(mv);
+  }
+  // mapa okolicy startu z pomiarów zrobionych na początku (stara mapa jest przesunięta o błąd licznika)
+  startMap() { const hz = this.hz; hz.map.forget(); for (const q of hz.startS) hz.map.integrate(q.pts, q.x, q.z, q.yaw, this.cfg.hfovDeg || 51); hz.trail = [{ x: hz.odo.x, z: hz.odo.z }]; hz.spot = null; hz.doors = []; hz.lastC = null; }
   // czy to start? Spójrz w cztery strony i porównaj z tym, co widział na początku. "yes" | "no" | ruch
   homeCheck(ctx) {
     const { now, yaw } = ctx, hz = this.hz, C = this.hc; this.detail = "poznaję, czy to start"; hz.hcT = now;
-    if (!C.at) { const mv = this.turnToB(C.yaw0 + 90 * C.i, 9); if (mv && now - C.t < 5000) return mv; C.at = now; }
+    if (!C.at) { const mv = this.turnToB(C.yaw0 + (360 / (C.n || 4)) * C.i, 9); if (mv && now - C.t < 5000) return mv; C.at = now; }
+    if (C.S && !(hz.lastDepth.t > C.at + 150) && now - C.at < 1300) return "stop";
     if (hz.view && hz.view.t > C.at + 200) { const c = hz.home.match(hz.view.g, hz.view.yaw); if (c != null) C.v.push(c); } else if (now - C.at < 1200) return "stop";
-    if (++C.i < 4) { C.at = 0; C.t = now; return "stop"; }
-    const ok = isHome(C.v); this.ev("home-look", { ok, v: C.v.map((x) => +x.toFixed(2)), odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], yaw: Math.round(yaw) }); this.hc = null; return ok ? "yes" : "no";
+    if (++C.i < (C.n || 4)) { C.at = 0; C.t = now; return "stop"; }
+    const ok = isHome(C.v); this.ev("home-look", { ok, v: C.v.map((x) => +x.toFixed(2)), odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], yaw: Math.round(yaw) }); this.hc = null; hz.lastLook = { ok, m: C.v.length ? C.v.reduce((q, x) => q + x, 0) / C.v.length : 0, S: C.S || null }; return ok ? "yes" : "no";
   }
   // droga własnym śladem do P: najkrótsza po punktach, w których robot już był (skróty, gdy ślad się przecina)
   trailPath(P) {
@@ -1146,11 +1197,13 @@ export class Brain {
   goHome(ctx) {
     const { now, out } = ctx, hz = this.hz, cfg = this.cfg, d = Math.hypot(hz.odo.x, hz.odo.z), area = () => hz.map.freeArea().toFixed(0), end = (t) => { this.ev("explore-end", { area: +area(), stops: this.visited.length, home: +d.toFixed(2), sec: Math.round((now - this.t0) / 1000), map: hz.map.ascii(hz.odo, null, null) }); return out("stop", t, true); };
     if (this.sub !== "home") { this.sub = "home"; this.phaseT = now; hz.spot = null; hz.homeN = 0; return out("stop", `Obejrzałem ${area()} metrów podłogi. Wracam.`); }
-    if (this.hc) { const r = this.homeCheck(ctx); if (r === "yes") { this.shiftOdo(-hz.odo.x, -hz.odo.z); return end("Koniec zwiedzania, jestem na starcie."); } if (r !== "no") return out(r); if (hz.homeEnd) return end("Koniec zwiedzania. Nie znalazłem drogi na start."); return out("stop"); }
-    this.detail = "wracam na start"; if (d < 0.3) return end("Koniec zwiedzania, jestem na starcie.");
+    const fine = cfg.preciseHome && hz.startS && hz.startS.length >= 5 && this.tour();
+    if (this.hc) { const r = this.homeCheck(ctx); if (r !== "yes" && r !== "no") return out(r); if (fine) return this.fineHome(ctx, end); if (r === "yes") { this.shiftOdo(-hz.odo.x, -hz.odo.z); return end("Koniec zwiedzania, jestem na starcie."); } if (hz.homeEnd) return end("Koniec zwiedzania. Nie znalazłem drogi na start."); return out("stop"); }
+    if (hz.fine) return this.fineHome(ctx, end);
+    this.detail = "wracam na start"; if (d < 0.3) { if (!fine) return end("Koniec zwiedzania, jestem na starcie."); this.lookFine(ctx); return out("stop"); }   // dokładny powrót: sprawdź, czy to na pewno tu
     // licznik drogi może się mylić: gdy widok jest bardzo podobny do startu, sprawdź to w czterech kierunkach
-    if (hz.home && hz.home.ref.length >= 5 && hz.view && hz.view !== hz.viewSeen && d < 3.5 && !this.av) { hz.viewSeen = hz.view; const c = hz.home.match(hz.view.g, hz.view.yaw); if (c > 0.82) { if (!(now - (hz.hcT || -1e9) < 12000)) { this.hc = { i: 0, v: [], yaw0: ctx.yaw, at: 0, t: now }; return out("stop"); } } }
-    if (now - this.phaseT > 120000 || hz.homeN > (this.tour() ? 9 : 14)) { if (hz.home && hz.home.ref.length >= 5 && !hz.homeEnd) { hz.homeEnd = true; this.hc = { i: 0, v: [], yaw0: ctx.yaw, at: 0, t: now }; return out("stop"); } return end("Koniec zwiedzania. Nie znalazłem drogi na start."); }
+    if (hz.home && hz.home.ref.length >= 5 && hz.view && hz.view !== hz.viewSeen && d < 3.5 && !this.av) { hz.viewSeen = hz.view; const c = hz.home.match(hz.view.g, hz.view.yaw); if (c > 0.82) { if (!(now - (hz.hcT || -1e9) < 12000)) { if (fine) { this.lookFine(ctx); return out("stop"); } this.hc = { i: 0, v: [], yaw0: ctx.yaw, at: 0, t: now }; return out("stop"); } } }
+    if (now - this.phaseT > (fine && !hz.fine ? 60000 : 120000) || hz.homeN > (this.tour() ? 9 : 14)) { if (fine && !hz.fine) { this.lookFine(ctx); return out("stop"); } if (hz.home && hz.home.ref.length >= 5 && !hz.homeEnd) { hz.homeEnd = true; this.hc = { i: 0, v: [], yaw0: ctx.yaw, at: 0, t: now }; return out("stop"); } return end("Koniec zwiedzania. Nie znalazłem drogi na start."); }
     if (!hz.spot || (now - hz.planT > 1500 && !hz.onTrail)) {   // najpierw trasa z mapy; gdy mapa mówi „zamknięte”, wróć własnym śladem – tam na pewno się mieścił
       const r = { radius: cfg.robotW / 2 + 0.02, under: cfg.under }; hz.planT = now; hz.spot = hz.homeN < 6 ? hz.map.toward(hz.odo, { x: 0, z: 0 }, r) : null; hz.onTrail = false;
       if (!hz.spot || (d < 3.5 && Math.hypot(hz.spot.x, hz.spot.z) > 0.4)) { const t = this.trailPath({ x: 0, z: 0 }); if (t && t.path.length > 1) { hz.spot = t; hz.onTrail = true; } }

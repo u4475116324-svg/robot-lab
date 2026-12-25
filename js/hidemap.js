@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.14.0";
+import { MinHeap } from "./map.js?v=0.15.0";
 
 const DEG = Math.PI / 180;
 
@@ -105,6 +105,8 @@ export class HideMap {
     const now = frac(0); return now < 0.4 ? now / 2 : (now + Math.min(frac(0.35), frac(-0.35))) / 2;
   }
 
+  // czy trasa przez pierwsze len metrów biegnie po podłodze, którą już widać
+  seenPath(path, len = 0.7) { let d = 0; for (let i = 1; i < path.length && d < len; i++) { d += Math.hypot(path[i].x - path[i - 1].x, path[i].z - path[i - 1].z); if (d < 0.15) continue; const c = this.cell(path[i].x, path[i].z); if (c < 0 || this.occ[c] >= -5) return false; } return d > 0.3; }
   // „tędy nie”: zakaz wjazdu w koło (x, z, r) do chwili until. Zwykłe przeszkody na mapie potrafi skasować następny pomiar, który ich nie widzi; zakazu nie.
   // Druga nieudana próba obok poszerza zakaz.
   ban(x, z, r, until, man = false) { const o = this.bans.find((q) => q.man === man && Math.hypot(q.x - x, q.z - z) < (man ? 0.3 : 0.28)); if (o) { o.n++; o.until = Math.max(o.until, until); if (!man) { o.x = (o.x + x) / 2; o.z = (o.z + z) / 2; o.r = Math.min(0.34, o.r + 0.08); } else { o.x = x; o.z = z; o.r = r; } return o; } const q = { x, z, r, until, man, n: 1 }; this.bans.push(q); return q; }
@@ -139,7 +141,7 @@ export class HideMap {
         const nearR = Math.abs(i - si) <= 2 && Math.abs(j - sj) <= 2; if (dist[m] < rc && !(nearR && dist[m] > 0.5) && !(dist[m] > dist[k] && dist[k] < rc)) continue;   // ze ścisku wolno tylko wyjeżdżać
         const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && ((this.solid[c] && !trust) || u > 16)) continue;
         const sd = S ? Math.hypot(ctr(i + i0) - S.x, ctr(j + j0) - S.z) : 9; if (sd < 0.45 && sd < sk) continue;   // nie przejeżdżaj szukającemu po nogach
-        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * (this.wide || soft[m] < 2 ? SOFT[soft[m]] : 1) * (sd < 1.1 ? 2.5 : 1);
+        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * ((this.wide && !this.snug) || soft[m] < 2 ? SOFT[soft[m]] : 1) * (sd < 1.1 ? 2.5 : 1);
         if (w < g[m]) { g[m] = w; from[m] = k; unk[m] = u; heap.push(m, w); }
       }
     }
@@ -171,11 +173,11 @@ export class HideMap {
     const q = this.reach(R, null, { radius, under, trust, gates }); if (!q) return null;
     const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
     for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
-      const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] === 1 || (this.wide && soft[k]) || this.occ[c] > -5) continue;
+      const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] === 1 || (this.wide && !this.snug && soft[k]) || this.occ[c] > -5) continue;
       let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; else if (sure && this.occ[e] > 20 && this.near[e] > sure * 50) u += 2; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
-      if (u < (trust ? 14 : 9)) continue;
+      if (u < (trust ? 14 : this.snug ? 6 : 9)) continue;
       const x = this.origin + (i + i0 + 0.5) * this.res, z = this.origin + (j + j0 + 0.5) * this.res;
-      let vd = 9; for (const v of visited) vd = Math.min(vd, Math.hypot(v.x - x, v.z - z)); if (vd < 0.8) continue;
+      let vd = 9; for (const v of visited) vd = Math.min(vd, Math.hypot(v.x - x, v.z - z)); if (vd < (this.snug ? 0.6 : 0.8)) continue;
       const d = Math.hypot(x - R.x, z - R.z) || 1, ahead = (-(x - R.x) * Math.sin(y) - (z - R.z) * Math.cos(y)) / d;
       const score = Math.min(1, u / 24) + 0.2 * Math.min(vd, 4) - 0.1 * g[k] + 0.12 * ahead + (keep && Math.hypot(keep.x - x, keep.z - z) < 0.35 ? 0.25 : 0);
       if (!best || score > best.score) best = { x, z, score, k, len: g[k], hidden: 0 };

@@ -31,7 +31,7 @@ export function rotateView(a, w, h, dyaw, tilt = 20, vfov = 65) {
 
 export class StallGuard {
   constructor() { this.all = []; this.noise = 0.055; this.tilt = 20; this.vfov = 65; this.reset(); }
-  reset() { this.kind = "stop"; this.since = 0; this.yaws = []; this.cmds = []; this.shift = null; this.low = 0; this.lowT = 0; this.frames = []; this.sure = 0; this.sureFrom = 0; this.sureT = 0; }
+  reset() { this.kind = "stop"; this.since = 0; this.yaws = []; this.cmds = []; this.shift = null; this.low = 0; this.lowT = 0; this.frames = []; this.sure = 0; this.sureFrom = 0; this.sureT = 0; this.fast = 0; this.fastFrom = 0; this.fastT = 0; }
   // jaka część czasu od t0 to była jazda do przodu (nie obrót w miejscu)
   driving(t0, now) {
     let on = 0; const C = this.cmds; if (!C.length || C[0][0] > t0 + 60) return 0;
@@ -42,6 +42,11 @@ export class StallGuard {
   frame(g, w, h, t, yaw = 0) {
     this.w = w; this.h = h; this.all.push({ t, g, yaw }); while (t - this.all[0].t > 5000) this.all.shift();
     this.frames.push({ t, g, yaw }); while (this.frames.length > 2 && t - this.frames[1].t >= 900) this.frames.shift();
+    {   // szybkie sprawdzenie na 0,45 s: w dzienniku 25.12 w jeździe obraz zmieniał się o 0,8 i więcej, na postoju o 0,05
+      let q = null; for (const f of this.frames) if (t - f.t >= 400 && t - f.t <= 700) { q = f; break; }
+      const dq = q ? yaw - q.yaw : 99; if (!q || this.kind !== "drive" || !(this.power > 0.2) || this.driving(q.t - 100, t) < 0.95 || Math.abs(dq) > 6) this.fast = 0;
+      else { const z = imageShift(Math.abs(dq) > 0.2 ? rotateView(q.g, w, h, dq, this.tilt, this.vfov) : q.g, g, w, h); if (z != null && z < Math.max(0.1, Math.min(0.15, this.noise * 2)) + (Math.abs(dq) > 0.2 ? 0.01 + 0.01 * Math.abs(dq) : 0)) { if (!this.fast) this.fastFrom = q.t; this.fast++; this.fastT = t; } else this.fast = 0; }
+    }
     const o = this.frames[0]; if (t - o.t > 2000) this.frames.splice(0, this.frames.length - 1); if (t - o.t < 800 || t - o.t > 2000) return;
     const dy = yaw - o.yaw; if (Math.abs(dy) > 8) { this.shift = null; return; }   // duży obrót: nie porównuję
     const s = imageShift(Math.abs(dy) > 0.2 ? rotateView(o.g, w, h, dy, this.tilt, this.vfov) : o.g, g, w, h);
@@ -57,6 +62,8 @@ export class StallGuard {
     for (let i = n - 2; i >= 0; i--) { const f = A[i], dy = c.yaw - f.yaw; if (Math.abs(dy) > 14) { if (++miss > 3) break; continue; } const s = imageShift(Math.abs(dy) > 0.2 ? rotateView(f.g, this.w, this.h, dy, this.tilt, this.vfov) : f.g, c.g, this.w, this.h); if (s != null && s < thr + (Math.abs(dy) > 0.2 ? 0.02 + 0.012 * Math.abs(dy) : 0)) { from = f.t; miss = 0; } else if (++miss > 3) break; }
     return from;
   }
+  // od kiedy (wg ostatnich porównań) obraz stoi mimo jazdy; 0 = rusza się albo nie wiadomo
+  get still() { return this.fast > 0 ? this.fastFrom : this.sure > 0 ? this.sureFrom : 0; }
   get threshold() { return Math.max(0.13, Math.min(0.35, this.noise * 2.2)); }
   // m: { l, r } wysłane do silników; moved: przesunięcie w metrach w ostatniej ~1,1 s (ARCore) albo null = oceń z obrazu
   update(now, m, yaw, { moved = null, gyro = true } = {}) {
@@ -68,6 +75,7 @@ export class StallGuard {
     if (kind === "left" || kind === "right") { if (gyro && now - this.since > 1000 && now - this.yaws[0][0] >= 850 && Math.abs(yaw - this.yaws[0][1]) < 5) hit = "turn"; }
     else if (kind === "drive") {
       if (moved != null) { if (moved < 0.03 && this.driving(now - 1200, now) > 0.8) hit = "drive"; }
+      else if (this.fast >= 3 && now - this.fastT < 400) { hit = "drive"; this.stillFrom = this.fastFrom; }
       else if (this.sure >= (this.power > 0.22 ? 2 : 4) && now - this.sureT < 500) { hit = "drive"; this.stillFrom = this.sureFrom; }
       else if (this.low >= 3 && now - this.lowT < 600) hit = "drive";   // trzy porównania z rzędu bez ruchu
     }

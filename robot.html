@@ -334,6 +334,7 @@
       <label>Wysokość robota (cm) – pod czym się nie zmieści <input type="number" id="set-robotHeightCm" step="1" min="10" max="60"></label>
       <label>Szerokość robota z kołami (cm) – którędy się zmieści <input type="number" id="set-robotWidthCm" step="1" min="8" max="50"></label>
       <label>Obiektyw przed osią kół (cm) – robot obraca się wokół osi kół, nie telefonu <input type="number" id="set-camFwdCm" step="1" min="-15" max="20"></label>
+      <label class="chk full"><input type="checkbox" id="set-preciseHome"> dokładny powrót na start po zwiedzaniu: robot rozgląda się i szuka miejsca, które wygląda jak start (do 2 minut dłużej)</label>
       <label class="chk"><input type="checkbox" id="set-stallGuard"> stop, gdy silniki pracują, a robot stoi w miejscu (utknął albo w coś wjechał)</label>
       <label class="chk"><input type="checkbox" id="set-goUnder"> wjeżdżaj pod krzesła i stoły (domyślnie omija je w całości, bo cienkich nóg kamera prawie nie widzi)</label>
       <label class="chk"><input type="checkbox" id="set-logDepth"> dopisuj do logu małe mapy głębi 36×48 (nie zdjęcia, ale widać na nich kształty mebli i ludzi) – pomaga stroić jazdę</label>
@@ -382,6 +383,6 @@
 </section>
 <canvas id="mindFrame" width="8" height="8" hidden></canvas>
 </div>
-<script type="module" src="js/app.js?v=0.14.0"></script>
+<script type="module" src="js/app.js?v=0.15.0"></script>
 </body>
 </html>

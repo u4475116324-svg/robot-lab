@@ -1,27 +1,27 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.14.0";
-import { corridorFront } from "./hidemap.js?v=0.14.0";
-import { GridMap } from "./map.js?v=0.14.0";
-import { TurnModel } from "./turn.js?v=0.14.0";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.14.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.14.0";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.14.0";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.14.0";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.14.0";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.14.0";
-import { TiltFilter } from "./tilt.js?v=0.14.0";
-import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.14.0";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.14.0";
-import { StallGuard, NudgeCheck } from "./stall.js?v=0.14.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.14.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.15.0";
+import { corridorFront } from "./hidemap.js?v=0.15.0";
+import { GridMap } from "./map.js?v=0.15.0";
+import { TurnModel } from "./turn.js?v=0.15.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.15.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.15.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.15.0";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.15.0";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.15.0";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.15.0";
+import { TiltFilter } from "./tilt.js?v=0.15.0";
+import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.15.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.15.0";
+import { StallGuard, NudgeCheck } from "./stall.js?v=0.15.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.15.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.14.0";
+const VERSION = "0.15.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -43,7 +43,7 @@ const settings = Object.assign({
   stopDist: DEFAULTS.stopDist, conf: DEFAULTS.conf, personNear: DEFAULTS.personNear, catNear: DEFAULTS.catNear,
   confirmHits: DEFAULTS.confirmHits, cues: true, voice: true,
   det: "yolo26n-320.tflite", depth: "yolo26n-depth-384.tflite", res: "640x480", camera: "user",
-  arDepthModel: true, maxWords: 5, poseOnFace: false, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 17, camFwdCm: 6, stallGuard: true, goUnder: false, logDepth: false,
+  arDepthModel: true, maxWords: 5, preciseHome: false, poseOnFace: false, robotName: "Robik", needName: true, turnRateDps: 90, driveSpeed: 60, turnSpeed: 40, navMode: "segments", pathCheck: true, segSize: "256", robotHeightCm: 27, robotWidthCm: 17, camFwdCm: 6, stallGuard: true, goUnder: false, logDepth: false,
   useMind: true, mindModel: "450m", mindSize: "256", mindBackend: "local", mindUrl: "", mindKey: "", mindRemoteModel: "", flipY: true,
 }, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -64,7 +64,7 @@ const FIELDS = [
   ["cues", "checkbox"], ["voice", "checkbox"], ["det", "select"], ["depth", "select"], ["res", "select"], ["camera", "select"],
   ["useMind", "checkbox"], ["mindModel", "select"], ["mindSize", "select"], ["mindBackend", "select"],
   ["mindUrl", "text"], ["mindKey", "text"], ["mindRemoteModel", "text"], ["flipY", "checkbox"],
-  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["poseOnFace", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["camFwdCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
+  ["arDepthModel", "checkbox"], ["maxWords", "number"], ["navMode", "select"], ["robotName", "text"], ["needName", "checkbox"], ["poseOnFace", "checkbox"], ["preciseHome", "checkbox"], ["turnRateDps", "number"], ["driveSpeed", "number"], ["turnSpeed", "number"], ["pathCheck", "checkbox"], ["segSize", "select"], ["robotHeightCm", "number"], ["robotWidthCm", "number"], ["camFwdCm", "number"], ["stallGuard", "checkbox"], ["goUnder", "checkbox"], ["logDepth", "checkbox"],
 ];
 function bindSettings() {
   for (const [key, type] of FIELDS) {
@@ -99,7 +99,7 @@ function brainConfig() {
     tiltDeg: settings.tiltAuto && sensors.tiltDeg != null ? (frameTilt != null && running ? frameTilt : sensors.tiltDeg) : settings.tiltDeg,
     vfovDeg: settings.vfovDeg, stopDist: settings.stopDist, slowDist: Math.max(settings.stopDist * 2, 0.8),
     conf: settings.conf, personNear: settings.personNear, catNear: settings.catNear,
-    confirmHits: settings.confirmHits, useMind: settings.useMind, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
+    confirmHits: settings.confirmHits, useMind: settings.useMind, preciseHome: settings.preciseHome, navMode: settings.navMode, driveScale: (settings.driveSpeed || 60) / 60,
     robotH: settings.robotHeightCm / 100, robotW: settings.robotWidthCm / 100, camFwd: (settings.camFwdCm || 0) / 100, under: !!settings.goUnder,
     obstacleMaxH: settings.robotHeightCm / 100 + 0.03,   // co wisi wyżej (blat, siedzisko krzesła), pod tym robot przejedzie
     // poziomy kąt widzenia (kadr pionowy 3:4): z pionowego kąta z ustawień
@@ -127,6 +127,10 @@ function feedFrom(type, e) {
       case "explore": return e.goal ? feed(`przystanek ${e.stops}: jadę obejrzeć miejsce ${m1(e.len)} m stąd`) : feed("nie widzę już nieznanych miejsc");
       case "avoid": return feed(e.why === "pomyłka" ? "jednak wolne, jadę dalej" : `${e.why}: tędy nie, szukam objazdu`);
       case "home-look": return feed(e.ok ? "poznaję to miejsce: tu zaczynałem" : "to nie wygląda jak start");
+      case "relocate": return feed(e.s != null ? `dopasowanie do startu: poprawka ${m1(Math.hypot(e.dx, e.dz))} m` : "za mało widzę, żeby dopasować start");
+      case "kick": return feed("koła stoją, a z przodu wolno: biorę rozpęd (próg albo dywan?)");
+      case "detour": return feed("znam objazd z mapy");
+      case "narrow": return feed("szerokie drogi obejrzane, sprawdzam węższe przejazdy");
       case "unmoved": return feed("silniki pracowały, a stoję: o coś się oparłem");
       case "giveup": return feed("tam się nie dostanę, wybieram inne miejsce");
       case "hop": return feed("wiem, dokąd dalej: jadę bez rozglądania");
@@ -446,7 +450,7 @@ function doCommand(intent, arg) {
   if (intent === "stop") laterCmd = null; else if (running && !depth && DRIVES.has(intent)) { poseTest = wantPose = false; setToys(null); $("#btnPose").classList.remove("on"); $("#poseState").textContent = ""; laterCmd = { intent, arg, t: performance.now() }; return say("Chwileczkę, już się zbieram."); }
   if (floorTest && DRIVES.has(intent)) setFloorTest(false);
   // „do innego pokoju” i „zwiedź pokój” jeżdżą na segmentacji: najpierw wczytaj model, potem rusz (gdy się nie uda, jedź na samej głębi)
-  if (running && !segNav && (intent === "room" || intent === "exploreroom") && !segTried) { segTried = true; const at = segAsk; say("Chwileczkę, przygotowuję się."); setSegNav(true).then(() => { if (running && at === segAsk) doCommand(intent, arg); }); return; }
+  if (running && !segNav && (intent === "room" || intent === "exploreroom" || intent === "explore") && !segTried) { segTried = true; const at = segAsk; say("Chwileczkę, przygotowuję się."); setSegNav(true).then(() => { if (running && at === segAsk) doCommand(intent, arg); }); return; }
   pet.wake(performance.now());
   if (map && map.clearTmp && intent !== "stop") map.clearTmp();
   if (intent === "face") { showFace(true); return; }
@@ -575,7 +579,7 @@ function decide(now) {
     stalled = stall.update(now, lastMotors, sensors.yaw, { gyro: arRunning || sensors.source !== "brak" });
   }
   useTurnModel(now); brain.cfg.localNav = arRunning && !!serialWriter && !handMode && !!arDepth && settings.arDepthModel;
-  const res = brain.update({ dets: lastDets, detsFresh, stalled, stillFrom: stall.stillFrom, pushed: stall.pushed, unmoved, view: viewNow && now - viewNow.t < 600 ? viewNow : null, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
+  const res = brain.update({ dets: lastDets, detsFresh, stalled, stillFrom: stall.stillFrom, pushed: stall.pushed, still: stall.still, unmoved, view: viewNow && now - viewNow.t < 600 ? viewNow : null, depth: lastDepthFrame, depthFresh, yawOk: arRunning || sensors.source !== "brak", scan, yaw: sensors.yaw, pose: currentPose() }, now);
   // głębia liczy się tylko w jeździe, więc po ruszeniu z miejsca pierwszy pomiar przychodzi po chwili: bez niego nie jedź na ślepo
   if (running && !scan && (res.motors ? res.motors.l + res.motors.r > 0.05 : /^(forward|slow)/.test(res.move))) { res.move = "stop"; res.motors = null; res.pulse = 0; res.detail = "czekam na pomiar odległości"; brain.lastOut = { move: "stop", motors: null }; }
   lastMoveSent = res.move;
