@@ -1,7 +1,7 @@
 // Mózg robota: czysta logika bez DOM – komendy, skan przeszkód z głębi, zachowania, jazda po mapie.
 // Ten sam plik pójdzie na robota z silnikami; zmienia się tylko to, kto wykonuje ruch.
 
-import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.12.1";
+import { HideMap, eyeLineCovered, corridorFront, gapAim } from "./hidemap.js?v=0.13.0";
 
 export const DEFAULTS = {
   camHeight: 0.15, tiltDeg: 15, vfovDeg: 65, obstacleMaxH: 0.6,
@@ -320,6 +320,7 @@ export function personDist(d, cfg) {
   return Math.min(cut, top <= 0.02 ? 0.9 : 1.5);
 }
 const wrapDeg = (a) => { a = ((a + 180) % 360 + 360) % 360 - 180; return a; };
+const cfgF = (c) => c.camFwd || 0;
 const SEEN_MS = 1200, SEARCH_STEP = 38, SEARCH_PAUSE = 1200, MIND_TIMEOUT = 45000;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -583,14 +584,18 @@ export class Brain {
   /* ---------- rozglądanie się: obrót po 45° z pauzą; zwraca ruch albo "done" po pełnym obrocie ---------- */
   look(ctx) {
     const { now, yaw, out } = ctx;
-    if (this.sub !== "look" && this.sub !== "pause") { this.sub = "look"; this.phaseT = now; this.yawStart = yaw; this.searched = 0; }
+    if (this.sub !== "look" && this.sub !== "pause") { this.sub = "look"; this.phaseT = now; this.yawStart = yaw; this.searched = 0; this.lookStep = 0; }
     const dir = this.lastSide < 0 ? "turnLeftSlow" : "turnRightSlow", el = now - this.phaseT; if (ctx.inp.detsFresh !== false) this.lookN++;
     if (this.sub === "look") {
-      if (Math.abs(this.yawLead - this.yawStart) >= SEARCH_STEP || el > 4000) { this.searched += Math.max(SEARCH_STEP, Math.min(60, Math.abs(this.yawLead - this.yawStart))); this.sub = "pause"; this.phaseT = now; this.lookN = 0; return out("stop"); }
+      const stepBy = this.lookStep || SEARCH_STEP; if (Math.abs(this.yawLead - this.yawStart) >= stepBy || el > 4000 + 25 * (stepBy - SEARCH_STEP)) { this.searched += Math.max(stepBy, Math.min(stepBy + 22, Math.abs(this.yawLead - this.yawStart))); this.lookStep = 0; this.sub = "pause"; this.phaseT = now; this.lookN = 0; return out("stop"); }
       return out(dir);
     }
-    if (el < SEARCH_PAUSE && !(el > 600 && this.lookN >= 5)) return out("stop");   // co najmniej kilka świeżych detekcji na postoju
+    const hz = this.hz, quick = this.state === "explore" && hz && this.local !== false && hz.lastDepth;   // zwiedzanie: wystarczy jeden pomiar zrobiony już na postoju
+    if (quick ? el < 1500 && !(hz.lastDepth.t > this.phaseT + 200 && hz.lastDepth.sure !== false) : el < SEARCH_PAUSE && !(el > 600 && this.lookN >= 5)) return out("stop");   // co najmniej kilka świeżych detekcji na postoju
     if (this.searched >= 360) return "done";
+    if (quick && this.visited.length) {   // kierunki, które już są na mapie, mija bez stawania; gdy nie ma nic nowego, kończy
+      const sg = dir === "turnLeftSlow" ? 1 : -1, cf = cfgF(this.cfg), a = (yaw * Math.PI) / 180, X = hz.odo.x - Math.sin(a) * cf, Z = hz.odo.z - Math.cos(a) * cf; let k = SEARCH_STEP; while (this.searched + k < 360 && !hz.map.unseen(X, Z, yaw + sg * k)) k += SEARCH_STEP / 2; if (this.searched + k >= 360) return "done"; this.lookStep = k;
+    }
     this.sub = "look"; this.phaseT = now; this.yawStart = yaw; return out(dir);
   }
 
@@ -895,7 +900,7 @@ export class Brain {
   navTick(ctx) {
     const { now, inp, yaw } = ctx, cfg = this.cfg;
     if (!this.hz) this.hz = { map: new HideMap({ size: this.state === "explore" ? 16 : 10, robotH: cfg.robotH, camH: cfg.camHeight }), trail: [], lastC: null, blocks: 0, odo: { x: 0, z: 0 }, hist: [], lastT: now, tries: 0, pauseT: 0, seeker: null, seekerDet: false, scoutI: 0, scouts: 0, spot: null, stuckN: 0, wanders: 0, planT: -1e9, depthN: 0, blockT: 0, backT: 0, front: Infinity, gap: Infinity, moved: 0, tgt: null, rt: null, rtT: 0, later: [], sureN: 0, speedK: this.speedK || 1, aligned: 0 };
-    const hz = this.hz;
+    const hz = this.hz; hz.map.wide = this.state === "explore" && !inp.pose;
     // odometria: ostatnie polecenie silników × czas, kierunek z żyroskopu
     const dt = Math.min(0.3, (now - hz.lastT) / 1000); hz.lastT = now;
     const m = this.prevOut ? this.prevOut.motors || MOVES[this.prevOut.move] || MOVES.stop : MOVES.stop;
@@ -925,6 +930,10 @@ export class Brain {
       // pod krzesła i stoły nie wjeżdżam: liczy się też to, co wisi nad podłogą (blat, siedzisko) – chyba że już pod czymś stoję
       hz.front = this.nearFront(corridorFront(D.pts, cfg.robotW / 2 + 0.02, !cfg.under && !hz.map.isUnder(hz.odo.x, hz.odo.z) ? 1.0 : cfg.robotH + 0.03), D.pts.minF || 0, cp, D.yaw);
       hz.frontAt = { x: h.x, z: h.z };
+      if (D.people && D.people.length) {   // ludzi nie ma na mapie; przez chwilę pamiętamy, gdzie stali, żeby nie zawadzić bokiem przy omijaniu
+        const a = (D.yaw * Math.PI) / 180, S = Math.sin(a), C = Math.cos(a), G = new Map(); for (let k = 0; k < D.pts.length; k += 3) { const X = D.pts[k], F = D.pts[k + 1], hh = D.pts[k + 2]; if (hh < 0.08 || hh > 0.6 || F > 1.6 || F < 0.1) continue; const az = (Math.atan2(X, F) * 180) / Math.PI; if (!D.people.some((q) => Math.abs(az - q.az) < q.half + 2)) continue; const x = cp.x - S * F + C * X, z = cp.z - C * F - S * X; G.set(Math.round(x / 0.05) + "," + Math.round(z / 0.05), [x, z]); }
+        if (G.size) hz.men = { t: now, p: [...G.values()] };
+      }
     }
     if (hz.frontAt && hz.front < 1.5) { const a = (hz.lastDepth.yaw * Math.PI) / 180; hz.gap = Math.max(0.05, hz.front - Math.max(0, -(hz.odo.x - hz.frontAt.x) * Math.sin(a) - (hz.odo.z - hz.frontAt.z) * Math.cos(a))); } else hz.gap = hz.front;   // od zdjęcia minęło ok. 0,4 s: odejmij to, co robot już przejechał
     if (this.personAhead(inp)) hz.gap = Math.min(hz.gap, 0.12);
@@ -961,8 +970,10 @@ export class Brain {
   // jazda po trasie s.path: ruch | "arrived" | "replan" (zatrzymał się przed czymś, czego mapa nie znała: dopisuje przeszkodę i cofa)
   followPath(s, ctx, v = 0.42) {
     const { now, yaw } = ctx, hz = this.hz, cfg = this.cfg;
-    if (hz.backT) { if (now - hz.backT < 450) return "back"; hz.backT = 0; return "replan"; }
+    if (hz.backT) { if (hz.depthN !== hz.backN && hz.gap > 0.5) { hz.backT = 0; return "stop"; } if (now - hz.backT < 450) return "back"; hz.backT = 0; return "replan"; }   // nowy pomiar mówi, że jednak wolno: nie cofaj się
     if (Math.hypot(s.x - hz.odo.x, s.z - hz.odo.z) < 0.08) return "arrived";
+    // człowiek tuż obok (choćby już poza kadrem): nie kręć się i nie ocieraj, poczekaj, aż odejdzie
+    if (hz.men && now - hz.men.t < 5000 && hz.men.p.some((q) => Math.hypot(q[0] - hz.odo.x, q[1] - hz.odo.z) < 0.27)) { if (!hz.manW) hz.manW = now; if (now - hz.manW < 8000) { this.detail = "czekam, aż odejdziesz"; if (!(now - this.sorryT < 15000)) { this.sorryT = now; this.navSay = "Stoisz mi na drodze."; } return "stop"; } } else hz.manW = 0;
     const b = this.bearingTo(this.pathTarget(s.path, 0.25)), err = Math.abs(wrapDeg(b - yaw));
     // W pasie robota coś stoi, ale obok jest wolno (róg kanapy, noga stołu, wjazd w wąskie przejście)? Skręć o kilka stopni w wolny pas,
     // zamiast stawać i dopisywać na mapie ścianę w poprzek przejścia.
@@ -972,11 +983,13 @@ export class Brain {
       if (g && Math.abs(g.a - want) < 32 && !(hz.gap < 0.16)) { hz.blockT = 0; this.detail = "przeciskam się"; return this.driveToward(D.yaw + g.a, { ...ctx, blocked: false, slowZone: true }, 0.3); }
     }
     if (hz.gap < cfg.hideStop && err < 28) {
-      if (!hz.blockT) hz.blockT = now;
-      if (this.personAhead(ctx.inp) && !(now - this.sorryT < 15000)) { this.sorryT = now; this.navSay = "Stoisz mi na drodze."; }
-      if (now - hz.blockT > 700) {   // pierwszy raz: cofnij się i policz trasę z tego, co naprawdę widać; dopiero drugi raz w tym miejscu dopisz przeszkodę
+      if (!hz.blockT) { hz.blockT = now; hz.blockN = hz.depthN; }
+      const man = this.personAhead(ctx.inp); if (man) hz.manT = now;
+      if (man && !(now - this.sorryT < 15000)) { this.sorryT = now; this.navSay = "Stoisz mi na drodze."; }
+      if (hz.manT && now - hz.manT < 1500 && now - hz.blockT < 8000) return "stop";   // przed człowiekiem czeka, zamiast cofać się i podjeżdżać od nowa
+      if (now - hz.blockT > 700 && hz.depthN - hz.blockN >= 2) {   // pierwszy raz: cofnij się i policz trasę z tego, co naprawdę widać; dopiero drugi raz w tym miejscu dopisz przeszkodę
         const near = hz.blockP && Math.hypot(hz.blockP.x - hz.odo.x, hz.blockP.z - hz.odo.z) < 0.5; hz.blockP = { x: hz.odo.x, z: hz.odo.z };
-        if (near) hz.map.stamp(hz.odo.x, hz.odo.z, yaw, (cfg.camFwd || 0) + Math.max(0.18, hz.gap)); hz.blockT = 0; hz.backT = now;
+        if (near) hz.map.stamp(hz.odo.x, hz.odo.z, yaw, (cfg.camFwd || 0) + Math.max(0.18, hz.gap)); hz.blockT = 0; hz.backT = now; hz.backN = hz.depthN;
       }
       return "stop";
     }
@@ -1028,7 +1041,8 @@ export class Brain {
       if (hz.planN !== hz.depthN && now - hz.planT > 900) plan();
       const s = hz.spot; if (!s || now - this.phaseT > 25000) { this.sub = null; return out("stop"); }
       const mv = this.followPath(s, ctx, 0.5);
-      if (mv === "arrived") { if (s.door) s.door.tries = (s.door.tries || 0) + 1; if (s.door && s.door.tries > 2) s.door.bad = true; this.sub = null; return out("stop"); }
+      if (mv === "arrived" && !s.door && this.state === "explore" && (hz.hops = (hz.hops || 0) + 1) < 4) { this.visited.push({ x: hz.odo.x, z: hz.odo.z }); hz.spot = null; if (plan()) { this.phaseT = now; this.ev("hop", { odo: [+hz.odo.x.toFixed(2), +hz.odo.z.toFixed(2)], goal: [+hz.spot.x.toFixed(2), +hz.spot.z.toFixed(2)] }); return out("stop"); } }   // wiadomo, dokąd dalej: jedź od razu, bez kręcenia się dookoła
+      if (mv === "arrived") { hz.hops = 0; if (s.door) s.door.tries = (s.door.tries || 0) + 1; if (s.door && s.door.tries > 2) s.door.bad = true; this.sub = null; return out("stop"); }
       if (mv === "replan") { if (++hz.stuckN > 3) { hz.stuckN = 0; if (s.door) s.door.bad = true; this.visited.push({ x: s.x, z: s.z }); this.sub = null; } else plan(); return out("stop"); }
       return out(mv);
     }
@@ -1117,12 +1131,21 @@ export class Brain {
     for (const d of inp.dets || []) if (FURN_COCO[d.cls] && d.yaw != null && Math.abs(d.cx) < 0.8) hz.map.addLabel(FURN_COCO[d.cls], hz.odo.x, hz.odo.z, d.yaw - d.cx * half);
   }
   // jazda w kierunku b (° jak yaw): duży błąd – wolny obrót w miejscu, mały – łagodny łuk (dokładne moce kół)
+  // Łuk zawadza kołem o rzecz z boku, której już nie widać (noga krzesła, człowiek)? Jedź prosto, aż ją miniesz. Tylko prostuje łuk, nigdy nie zatrzymuje.
+  sideSafe(w, yaw) {
+    const hz = this.hz; if (!hz || Math.abs(w) < 0.02) return w; const P = [], o = hz.odo, m = hz.map, r = m.res;
+    for (let x = o.x - 0.45; x <= o.x + 0.45; x += r) for (let z = o.z - 0.45; z <= o.z + 0.45; z += r) { const c = m.cell(x, z); if (c >= 0 && (m.occ[c] > 35 || (m.over[c] > 10 && m.hi[c] < 1.2))) P.push([m.origin + (c % m.n + 0.5) * r, m.origin + (Math.floor(c / m.n) + 0.5) * r]); }
+    if (hz.men && this.now - hz.men.t < 9000) for (const q of hz.men.p) if (Math.abs(q[0] - o.x) < 0.5 && Math.abs(q[1] - o.z) < 0.5) P.push(q);
+    if (!P.length) return w; const R = this.cfg.robotW / 2 + 0.02, touch = (k) => { let x = o.x, z = o.z, y = yaw; for (let s = 0.04; s <= 0.32; s += 0.04) { y -= k * 0.04; const a = (y * Math.PI) / 180; x -= Math.sin(a) * 0.04; z -= Math.cos(a) * 0.04; const nx = x - Math.sin(a) * 0.075, nz = z - Math.cos(a) * 0.075; if (P.some((q) => Math.hypot(q[0] - x, q[1] - z) < R || Math.hypot(q[0] - nx, q[1] - nz) < R * 0.65)) return s; } return Infinity; };
+    const arc = touch((w / 0.12) * 170); if (arc === Infinity) return w; for (const f of [0.5, 0]) if (touch((w / 0.12) * 170 * f) > arc + 0.05) return w * f; return w;
+  }
   driveToward(b, ctx, vMax = 0.35) {
     if (this.turn) {   // najpierw obrót w miejscu do końca, potem jazda z łagodną poprawką – w logu przełączał się między nimi co 0,1 s i prawie nie jechał
       const e = -wrapDeg(b - this.yawLead);
       if (this.spin || Math.abs(e) > 28) { const mv = this.rot(e, { tol: 8 }); if (mv) { this.spin = true; return mv; } this.spin = false; }
       if (ctx.blocked) return "stop";
-      const v = (ctx.slowZone ? 0.28 : vMax) * (1 - Math.min(0.4, Math.abs(e) / 70)), w = Math.max(-0.12, Math.min(0.12, e * 0.009)); this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) }; return "slow";
+      const v = (ctx.slowZone ? 0.28 : vMax) * (1 - Math.min(0.4, Math.abs(e) / 70)), tour = !!(this.hz && this.hz.map.wide), W = tour ? 0.2 : 0.12, w0 = Math.max(-W, Math.min(W, e * (tour ? 0.011 : 0.009))), w = tour ? this.sideSafe(w0, ctx.yaw) : w0;   // zwiedzanie: mocniejsza poprawka, żeby nie ścinał zakrętów przy nogach stołu
+      this.motor = { l: +(v + w).toFixed(2), r: +(v - w).toFixed(2) }; return "slow";
     }
     const half = (this.cfg.hfovDeg || 51) / 2, err = Math.max(-2, Math.min(2, -wrapDeg(b - this.yawLead) / half));
     if (Math.abs(err) > 0.5) return err < 0 ? "turnLeftSlow" : "turnRightSlow";

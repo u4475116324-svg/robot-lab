@@ -1,26 +1,26 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.12.1";
-import { corridorFront } from "./hidemap.js?v=0.12.1";
-import { GridMap } from "./map.js?v=0.12.1";
-import { TurnModel } from "./turn.js?v=0.12.1";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.12.1";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.12.1";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.12.1";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.12.1";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.12.1";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.12.1";
-import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust } from "./floor.js?v=0.12.1";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.12.1";
-import { StallGuard } from "./stall.js?v=0.12.1";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.12.1";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.13.0";
+import { corridorFront } from "./hidemap.js?v=0.13.0";
+import { GridMap } from "./map.js?v=0.13.0";
+import { TurnModel } from "./turn.js?v=0.13.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.13.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.13.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.13.0";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.13.0";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.13.0";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.13.0";
+import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.13.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.13.0";
+import { StallGuard } from "./stall.js?v=0.13.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.13.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.12.1";
+const VERSION = "0.13.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };
@@ -124,6 +124,7 @@ function feedFrom(type, e) {
     case "stall": return feed(`silniki pracują, a robot ${e.kind === "turn" ? "się nie obraca" : "nie jedzie"} – cofam (${e.n}. raz)`, true);
     case "hide": switch (e.ev) {
       case "explore": return e.goal ? feed(`przystanek ${e.stops}: jadę obejrzeć miejsce ${m1(e.len)} m stąd`) : feed("nie widzę już nieznanych miejsc");
+      case "hop": return feed("wiem, dokąd dalej: jadę bez rozglądania");
       case "door": return feed(`widzę przejście szerokie na ${Math.round(e.w * 100)} cm`);
       case "room": return feed(e.ok ? `inny pokój: widzę ${m1(e.m2)} m² podłogi za progiem` : "to nie był inny pokój, szukam dalej");
       case "explore-end": return feed(`zwiedzanie: ${e.area} m² podłogi, ${e.stops} przystanków, ${Math.round(e.sec / 60)} min`);
@@ -650,7 +651,7 @@ async function startCameraMode() {
           if (d.depth_range && d.depth.length === d.width * d.height * 4) {
             applyBrainConfig(); const q = nav && segNav ? await segFrame(bmp) : null; let use = null;
             const z = frameFit(d, yawAtGrab, tAtGrab, q && segNav ? (x) => (use = segFuse(q, d, x)) : null); brain.cfg.depthFit = z.fit; logDepthFrame(d, z, yawAtGrab);
-            let sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); if (use) { const F = fusePts(z.sure ? sc : null, q.r, q.cam); sc = scanPts(F.pts, F.weak, (brain.cfg.hfovDeg * Math.PI) / 180, brain.cfg); if (q.r.share > 0.04) z.sure = true; }
+            let sc = floorScan(d.depth, d.width, d.height, d.depth_range, brain.cfg); if (use) { q.dep = z.sure ? sc.front : null; q.bad = q.r.touch; settle(q.r, z.sure ? sc : null, q.cam, brain.cfg.robotW / 2 + 0.02, use.own); const F = fusePts(z.sure ? sc : null, q.r, q.cam); sc = scanPts(F.pts, F.weak, (brain.cfg.hfovDeg * Math.PI) / 180, brain.cfg); if (q.r.share > 0.04) z.sure = true; }
             if (q && segNav) segLog(q, z, !!use); const raw = sc.front;
             if (performance.now() - lastScanAt < 900) sc.front = Math.max(raw, prevRawFront);   // przeszkoda musi być w dwóch klatkach z rzędu
             prevRawFront = sc.rawFront = raw; lastScan = sc; lastScanAt = performance.now();
@@ -989,11 +990,11 @@ async function segFrame(bmp) {   // klatka -> { sg, r, cam }
 }
 // połącz z głębią: poprawka skali z pikseli podłogi, potem wspólne punkty; null = segmentacji nie można teraz wierzyć (zostaje sama głębia)
 function segFuse(q, d, x) {
-  segN++; if (!segTrust(q.r, x)) { segBad++; return null; } const f = segFit(d.depth, d.width, d.height, d.depth_range, q.sg.cls, q.sg.lw, q.sg.lh, segModel.ground, brain.cfg); return { fit: f };
+  segN++; if (!segTrust(q.r, x)) { segBad++; return null; } const f = segFit(d.depth, d.width, d.height, d.depth_range, q.sg.cls, q.sg.lw, q.sg.lh, segModel.ground, brain.cfg); return { fit: f, own: !!(x && x.cols > 0.3) };
 }
 function segLog(q, z, ok) {
   const now = performance.now(); segRes = { sg: q.sg, r: q.r, t: now }; const F = q.r.front; $("#segState").textContent = `podłoga ${Math.round(segMs)} ms, głębia ${Math.round(depthMs)} ms · ${!ok ? "nie widzę podłogi, jadę na samej głębi" : q.r.touch ? "coś tuż przede mną" : Number.isFinite(F) ? `wolne ${Math.max(0, F - NOSE).toFixed(1).replace(".", ",")} m` : "wolna droga"}`;
-  if (now - segT < 700) return; segT = now; log("seg", { ok, front: Number.isFinite(F) ? +F.toFixed(2) : null, touch: q.r.touch, share: +q.r.share.toFixed(2), ms: [Math.round(segMs), Math.round(depthMs)], sure: z.sure, a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), tilt: +q.cam.tiltDeg.toFixed(1), yaw: Math.round(sensors.yaw), edge: q.r.cols.filter((_, i) => i % 2 === 0).map((c) => Math.round(c.v * 100)) });
+  if (now - segT < 700) return; segT = now; log("seg", { ok, front: Number.isFinite(F) ? +F.toFixed(2) : null, touch: q.r.touch, was: q.bad, fixed: q.r.fixed || 0, dep: q.dep != null && Number.isFinite(q.dep) ? +q.dep.toFixed(2) : null, share: +q.r.share.toFixed(2), ms: [Math.round(segMs), Math.round(depthMs)], sure: z.sure, a: +z.fit.a.toFixed(3), b: +z.fit.b.toFixed(3), tilt: +q.cam.tiltDeg.toFixed(1), yaw: Math.round(sensors.yaw), edge: q.r.cols.filter((_, i) => i % 2 === 0).map((c) => Math.round(c.v * 100)) });
 }
 $("#btnSeg").onclick = () => setSegNav(!segNav);
 async function floorStep(bmp) {

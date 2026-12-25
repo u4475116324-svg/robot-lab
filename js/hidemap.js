@@ -1,10 +1,11 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.12.1";
+import { MinHeap } from "./map.js?v=0.13.0";
 
 const DEG = Math.PI / 180;
 
+const SOFT = [1, 8, 4, 2];   // ile razy droższa jest droga pod blatem i tuż obok niego (obok: tylko w zwiedzaniu, map.wide; chowanie musi wjechać w wąskie przejście)
 export class HideMap {
   constructor({ size = 10, res = 0.05, robotH = 0.2, clear = 0.03, camH = 0.19 } = {}) {
     this.size = size; this.res = res; this.n = Math.round(size / res); this.origin = -size / 2;
@@ -115,7 +116,7 @@ export class HideMap {
     const K = 6, dist = new Float32Array(W * W).fill(K), soft = new Uint8Array(W * W), g2 = (i, j) => (j + j0) * n + i + i0;
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
       const c = g2(i, j), v = this.occ[c], hang = this.over[c] > 10, tall = hang && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // tall: ściana / szafa widziana tylko wyżej
-      if (!goUnder && ((hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) || this.maybe[c] > 15)) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < W && y < W) soft[y * W + x] = 1; }
+      if (!goUnder && ((hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) || this.maybe[c] > 15)) for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) { const x = i + a, y = j + b, d2 = a * a + b * b; if (d2 > 16 || x < 0 || y < 0 || x >= W || y >= W) continue; const v = Math.abs(a) <= 2 && Math.abs(b) <= 2 ? 1 : d2 <= 10 ? 2 : 3; if (!soft[y * W + x] || v < soft[y * W + x]) soft[y * W + x] = v; }   // 1: pod blatem i przy nim, 2–3: zapas, bo cienkich nóg w rogach często nie widać
       if (!this.hard[c] && (!(v > 35 || tall) || (trust && this.near[c] > trust * 50))) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
@@ -133,7 +134,7 @@ export class HideMap {
         const nearR = Math.abs(i - si) <= 2 && Math.abs(j - sj) <= 2; if (dist[m] < rc && !(nearR && dist[m] > 0.5) && !(dist[m] > dist[k] && dist[k] < rc)) continue;   // ze ścisku wolno tylko wyjeżdżać
         const c = g2(i, j), known = this.occ[c] < -5, u = known ? 0 : unk[k] + 1; if (!known && ((this.solid[c] && !trust) || u > 16)) continue;
         const sd = S ? Math.hypot(ctr(i + i0) - S.x, ctr(j + j0) - S.z) : 9; if (sd < 0.45 && sd < sk) continue;   // nie przejeżdżaj szukającemu po nogach
-        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * (soft[m] ? 8 : 1) * (sd < 1.1 ? 2.5 : 1);
+        const w = g[k] + Math.hypot(a, b) * r * (known ? 1 : 1.8) * (1 + 2.5 * Math.max(0, 1 - (dist[m] - rc) / 2.5)) * (this.wide || soft[m] < 2 ? SOFT[soft[m]] : 1) * (sd < 1.1 ? 2.5 : 1);
         if (w < g[m]) { g[m] = w; from[m] = k; unk[m] = u; heap.push(m, w); }
       }
     }
@@ -150,7 +151,7 @@ export class HideMap {
       const k = j * W + i, c = g2(i, j); if (!(g[k] < 7) || this.exposed[c]) continue;
       const x = ctr(i + i0), z = ctr(j + j0), ds = Math.hypot(x - S.x, z - S.z); if (ds < 0.8) continue;
       let ov = 0; if (goUnder) for (let b = -2; b <= 2; b += 2) for (let a = -2; a <= 2; a += 2) { const e = g2(i + a, j + b); if (this.over[e] > 10 && this.hi[e] < 1.2) ov++; }
-      const under = ov >= 5 && this.occ[c] < -5; if (only && (only === "under") !== under) continue; if (!goUnder && soft[k]) continue;
+      const under = ov >= 5 && this.occ[c] < -5; if (only && (only === "under") !== under) continue; if (!goUnder && soft[k] === 1) continue;
       const up = (under ? 0.3 : 0) + (dist[k] < K ? 0.08 : 0) + 0.03 * Math.min(ds, 4) - 0.07 * Math.min(g[k], 5) - (unk[k] ? 0.1 + 0.01 * unk[k] : 0) + (Math.abs(i - ki) <= 2 && Math.abs(j - kj) <= 2 ? stay : 0);
       if (best && 1 + up <= best.score) continue;   // nawet w pełni schowany nie byłby lepszy
       const hidden = this.hiddenFrac(x, z, S, eye), score = hidden + up;
@@ -165,7 +166,7 @@ export class HideMap {
     const q = this.reach(R, null, { radius, under, trust, gates }); if (!q) return null;
     const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
     for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
-      const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] || this.occ[c] > -5) continue;
+      const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] === 1 || (this.wide && soft[k]) || this.occ[c] > -5) continue;
       let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; else if (sure && this.occ[e] > 20 && this.near[e] > sure * 50) u += 2; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
       if (u < (trust ? 14 : 9)) continue;
       const x = this.origin + (i + i0 + 0.5) * this.res, z = this.origin + (j + j0 + 0.5) * this.res;
@@ -233,6 +234,11 @@ export class HideMap {
     return area * r * r;
   }
   passable(d) { for (let s = -0.3; s <= 0.31; s += this.res) { const c = this.cell(d.x + d.nx * s, d.z + d.nz * s); if (c < 0 || this.occ[c] > 35 || this.hard[c]) return false; } return true; }
+  // czy w kierunku dir (° jak yaw) jest jeszcze coś nieznanego przed pierwszą przeszkodą, do max metrów
+  unseen(x, z, dir, max = 1.7) {
+    let rays = 0; for (const o of [-20, -10, 0, 10, 20]) { const a = (dir + o) * DEG, dx = -Math.sin(a), dz = -Math.cos(a); let u = 0; for (let s = 0.25; s < max; s += this.res) { const c = this.cell(x + dx * s, z + dz * s); if (c < 0 || this.occ[c] > 35 || this.solid[c] && this.occ[c] >= -5) break; if (this.occ[c] >= -5) u++; } if (u >= 5) rays++; }
+    return rays >= 2;
+  }
   freeArea() { let n = 0; for (const v of this.occ) if (v < -5) n++; return n * this.res * this.res; }   // m² widzianej wolnej podłogi
   // zapomnij większość mapy (po dłuższej jeździe odometria i tak się rozjeżdża)
   forget() { for (const a of [this.occ, this.over, this.solid, this.seen, this.hi, this.exposed, this.hard]) a.fill(0); this.lo.fill(9); this.near.fill(250); this.labels = []; }
