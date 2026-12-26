@@ -1,5 +1,5 @@
 // Nagrywanie krótkich dźwięków i odtwarzanie ich różnymi głosami. Nagrania zostają w telefonie (IndexedDB), nic nie jest wysyłane.
-import { ac } from "./sounds.js?v=0.15.0";
+import { ac } from "./sounds.js?v=0.16.0";
 export const VOICES = { normal: { icon: "🙂", rate: 1 }, cat: { icon: "🐱", rate: 1.55 }, bear: { icon: "🐻", rate: 0.68 }, back: { icon: "⏪", rate: 1, reverse: true } };
 export const MAX_REC_MS = 8000;
 

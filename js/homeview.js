@@ -1,4 +1,4 @@
-import { rotateView } from "./stall.js?v=0.15.0";
+import { rotateView } from "./stall.js?v=0.16.0";
 // Rozpoznawanie startu wzrokiem: przy pierwszym rozglądaniu zapamiętuje malutkie szare obrazki (48×64) z kierunkami, przy powrocie porównuje z nimi widok.
 // Licznik drogi bez enkoderów potrafi się pomylić o 2 m, a wygląd miejsca się nie zmienia. Obrazki żyją tylko w pamięci, do końca przejazdu.
 const small = (g, w, h) => { const W = w >> 2, H = h >> 2, o = new Float32Array(W * H), n = new Float32Array(W * H); for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) { const x = g[v * w + u]; if (x !== x) continue; const k = (v >> 2) * W + (u >> 2); o[k] += x; n[k]++; } for (let k = 0; k < o.length; k++) o[k] = n[k] > 7 ? o[k] / n[k] : NaN; return o; };

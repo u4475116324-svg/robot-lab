@@ -1,27 +1,27 @@
 // Robot v0.5: telefon jako mózg, człowiek (na razie) jako silniki.
 // Tryb „z mapą” = sesja ARCore (pozycja + głębia ARCore + YOLO na obrazie z AR + mapa mieszkania).
 // Tryb „bez mapy” = zwykła kamera + model głębi (jak v0.4).
-import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.15.0";
-import { corridorFront } from "./hidemap.js?v=0.15.0";
-import { GridMap } from "./map.js?v=0.15.0";
-import { TurnModel } from "./turn.js?v=0.15.0";
-import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.15.0";
-import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.15.0";
-import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.15.0";
-import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.15.0";
-import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.15.0";
-import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.15.0";
-import { TiltFilter } from "./tilt.js?v=0.15.0";
-import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.15.0";
-import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.15.0";
-import { StallGuard, NudgeCheck } from "./stall.js?v=0.15.0";
-import { connectPico as openPicoLink } from "./picolink.js?v=0.15.0";
+import { Brain, DEFAULTS, MOVES, STATE_NAMES, CLS, FURN_COCO, parseCommand, matchCommand, normalize, floorScan, floorFit, FitTracker, scanFromPoints, scanPts } from "./brain.js?v=0.16.0";
+import { corridorFront } from "./hidemap.js?v=0.16.0";
+import { GridMap } from "./map.js?v=0.16.0";
+import { TurnModel } from "./turn.js?v=0.16.0";
+import { ARSession, arSupported, classifyPoints, viewAngles, boxGround, localToWorld, unprojectPoint, boxDepth, PoseFix, PoseGuard, RobotPose, viewAttitude, judgeView, freeAhead } from "./xr.js?v=0.16.0";
+import { Mind, toBrainResult, sayPolish } from "./mind.js?v=0.16.0";
+import { meow, chirp, purr, growl, beep, giggle, ding, fanfare, munch, startMusic, stopMusic, unlockAudio } from "./sounds.js?v=0.16.0";
+import { KotekMowi, bodyFor, BODY, fits as doesPose, poses, MOVES as POSES, SKELETON } from "./pose.js?v=0.16.0";
+import { BLOCKS, MAX_STEPS, CELL, cleanSteps, route, Notes } from "./program.js?v=0.16.0";
+import { Recorder, Sounds, VOICES, MAX_REC_MS, play as playRec, stopPlay } from "./recorder.js?v=0.16.0";
+import { TiltFilter } from "./tilt.js?v=0.16.0";
+import { floorEdge, groundAt, median, NOSE, segFit, fusePts, segTrust, settle } from "./floor.js?v=0.16.0";
+import { Pet, Gaze, BabaJaga, BabaBack, DanceStop, drawGame, smallTalk, statusIcon, paceMs, isTech, forVoice, ToyHunt } from "./play.js?v=0.16.0";
+import { StallGuard, NudgeCheck } from "./stall.js?v=0.16.0";
+import { connectPico as openPicoLink } from "./picolink.js?v=0.16.0";
 
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const LITERT_WASM = "https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/";
-const VERSION = "0.15.0";
+const VERSION = "0.16.0";
 
 // stan współdzielony
 const sensors = { yaw: 0, rate: 0, tiltDeg: null, up: [0, 1, 0], gyroHz: 0, source: "brak" };

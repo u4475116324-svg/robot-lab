@@ -1,7 +1,7 @@
 // Mapa okolicy do chowania się bez ARCore: budowana z głębi w kilka sekund, w układzie „tu zacząłem” (x w prawo, z do tyłu).
 // Rozróżnia: przeszkody na wysokości robota (nie przejedzie), rzeczy wyżej (blat, siedzisko – przejedzie pod spodem)
 // i wysokość wszystkiego (czy zasłania widok z wysokości oczu człowieka).
-import { MinHeap } from "./map.js?v=0.15.0";
+import { MinHeap } from "./map.js?v=0.16.0";
 
 const DEG = Math.PI / 180;
 
@@ -16,6 +16,7 @@ export class HideMap {
     this.lo = new Float32Array(N).fill(9);
     this.seen = new Uint8Array(N);      // w ilu klatkach coś tu było (pojedyncza klatka to za mało, żeby uznać to za zasłonę)
     this.over = new Uint8Array(N);      // coś nad głową robota (blat, siedzisko krzesła), pod spodem da się przejechać
+    this.bare = new Uint8Array(N);      // ile razy z 1–2 m widać było, że nic tu nie wisi (przeciwwaga dla over, używana dopiero przy wąskich przejazdach)
     this.maybe = new Uint8Array(N);     // chyba coś tu wisi (blat widziany z daleka, bez nóg): przejazd tylko w ostateczności, ale to nie zasłona
     this.solid = new Uint8Array(N);     // tuż za widzianą powierzchnią: pewnie środek mebla / ściany, dopóki nie zobaczę inaczej
     this.near = new Uint8Array(N).fill(250);   // z jak bliska (w 2 cm) widziano tu przeszkodę: daleki pomiar bywa błędny o pół metra
@@ -53,13 +54,14 @@ export class HideMap {
       const end = Math.min(hit - 0.1, Math.max(floor[b], Number.isFinite(hit) ? hit - 0.1 : 0)), a = ((b + 0.5) / B * 2 - 1) * half;
       const dx = fx * Math.cos(a) + sx * Math.sin(a), dz = fz * Math.cos(a) + sz * Math.sin(a);
       for (let s = 0.1; s < end; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c < 0 || free.has(c)) continue; free.add(c); const a = acc.get(c); if (a && a.low >= 2) continue;   // cienka noga: promień tuż obok niej nie może jej wymazać
+        if (this.wide && s > 1 && s < 2.1 && this.over[c] && !(a && a.over)) this.bare[c] = Math.min(200, this.bare[c] + 4);   // z tej odległości widać też wysokość do metra: skoro nic tam nie wisi, wcześniejszy wpis był błędem pomiaru
         if (this.occ[c] > -60) this.occ[c] -= s < 1.1 ? 12 : 8;   // z bliska pomiar jest pewniejszy: szybciej czyści rozmazane krawędzie
         if (this.occ[c] < -20 && this.seen[c] && this.lo[c] < this.pass) { this.seen[c] = 0; this.hi[c] = 0; this.lo[c] = 9; this.over[c] = 0; this.near[c] = 250; } }   // widać tu podłogę, więc nic tu nie stoi (ściana zmierzona wcześniej z daleka, za blisko)
       if (Number.isFinite(hit)) for (let s = hit + 0.05; s < hit + 0.45; s += this.res * 0.8) { const c = this.cell(rx + dx * s, rz + dz * s); if (c >= 0) this.solid[c] = 1; }
     }
     for (const [c, a] of acc) {
       if (a.low >= 2) this.occ[c] = Math.min(80, Math.max(this.occ[c], -20) + 30);
-      if (a.over >= 2 && this.over[c] < 200) this.over[c] += 10;
+      if (a.over >= 2 && this.over[c] < 200) this.over[c] += 10; else if (a.over >= 2) this.bare[c] = Math.max(0, this.bare[c] - 10);
       if (a.low + a.over >= 2) { const q = Math.round(a.d * 50); if (q < this.near[c]) this.near[c] = q; if (this.seen[c] < 200) this.seen[c]++; this.hi[c] = Math.max(this.hi[c] * 0.97, a.hi); this.lo[c] = Math.min(this.lo[c], a.lo); }
     }
     this.markFree(rx, rz, 0.12); this.frames++;
@@ -122,7 +124,8 @@ export class HideMap {
     const K = 6, dist = new Float32Array(W * W).fill(K), soft = new Uint8Array(W * W), g2 = (i, j) => (j + j0) * n + i + i0;
     for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
       const c = g2(i, j), v = this.occ[c], hang = this.over[c] > 10, tall = hang && this.hi[c] > 1.2 && this.lo[c] < 0.6;   // tall: ściana / szafa widziana tylko wyżej
-      if (!goUnder && ((hang && this.hi[c] < 1.2 && this.lo[c] < 1.0) || this.maybe[c] > 15)) for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) { const x = i + a, y = j + b, d2 = a * a + b * b; if (d2 > 16 || x < 0 || y < 0 || x >= W || y >= W) continue; const v = Math.abs(a) <= 2 && Math.abs(b) <= 2 ? 1 : d2 <= 10 ? 2 : 3; if (!soft[y * W + x] || v < soft[y * W + x]) soft[y * W + x] = v; }   // 1: pod blatem i przy nim, 2–3: zapas, bo cienkich nóg w rogach często nie widać
+      const table = hang && this.hi[c] < 1.2 && this.lo[c] < 1.0 && (!this.snug || (this.lo[c] > this.robotH * 0.9 && this.over[c] - this.bare[c] > 10));   // wisi nad podłogą (blat, siedzisko); mebel stojący na podłodze to zwykła przeszkoda, bez dodatkowego zapasu (tak dokładnie patrzymy dopiero, gdy szerokie drogi się skończyły)
+      if (!goUnder && (table || this.maybe[c] > 15)) for (let b = -4; b <= 4; b++) for (let a = -4; a <= 4; a++) { const x = i + a, y = j + b, d2 = a * a + b * b; if (d2 > 16 || x < 0 || y < 0 || x >= W || y >= W) continue; const v = Math.abs(a) <= 2 && Math.abs(b) <= 2 ? 1 : d2 <= 10 ? 2 : 3; if (!soft[y * W + x] || v < soft[y * W + x]) soft[y * W + x] = v; }   // 1: pod blatem i przy nim, 2–3: zapas, bo cienkich nóg w rogach często nie widać
       if (!this.hard[c] && (!(v > 35 || tall) || (trust && this.near[c] > trust * 50))) continue;
       for (let b = -K; b <= K; b++) for (let a = -K; a <= K; a++) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= W || y >= W) continue; const d = Math.sqrt(a * a + b * b); if (d < dist[y * W + x]) dist[y * W + x] = d; }
     }
@@ -174,8 +177,8 @@ export class HideMap {
     const { g, unk, soft, W, i0, j0 } = q, n = this.n, y = yaw * DEG; let best = null;
     for (let j = 6; j < W - 6; j += 2) for (let i = 6; i < W - 6; i += 2) {
       const k = j * W + i, c = (j + j0) * n + i + i0; if (!(g[k] < 8) || g[k] < 0.35 || unk[k] || soft[k] === 1 || (this.wide && !this.snug && soft[k]) || this.occ[c] > -5) continue;
-      let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; else if (sure && this.occ[e] > 20 && this.near[e] > sure * 50) u += 2; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
-      if (u < (trust ? 14 : this.snug ? 6 : 9)) continue;
+      let u = 0; for (let b = -6; b <= 6; b += 2) for (let a = -6; a <= 6; a += 2) { const e = c + b * n + a; if (!this.occ[e] && !this.solid[e] && this.over[e] <= 10) u++; else if (sure && !this.snug && this.occ[e] > 20 && this.near[e] > sure * 50) u += 2; }   // ile nieznanego wokół (49 próbek w 60 × 60 cm)
+      if (u < (trust ? 14 : this.snug ? 12 : 9)) continue;   // przeciskać się warto tylko tam, gdzie naprawdę jest kawałek nieznanego, nie do pustych rogów
       const x = this.origin + (i + i0 + 0.5) * this.res, z = this.origin + (j + j0 + 0.5) * this.res;
       let vd = 9; for (const v of visited) vd = Math.min(vd, Math.hypot(v.x - x, v.z - z)); if (vd < (this.snug ? 0.6 : 0.8)) continue;
       const d = Math.hypot(x - R.x, z - R.z) || 1, ahead = (-(x - R.x) * Math.sin(y) - (z - R.z) * Math.cos(y)) / d;
